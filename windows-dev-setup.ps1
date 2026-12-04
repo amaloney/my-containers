@@ -42,6 +42,14 @@
                 for the newest release, or another name from https://www.nerdfonts.com/font-downloads. Installed for
                 YOUR user only: files go to %LOCALAPPDATA%\Microsoft\Windows\Fonts and are registered under HKCU
                 (Windows 10 1809 or later). Select the font in your terminal and editor yourself (config step).
+    Miniconda   Anaconda's official Miniconda installer for Windows, run silently for YOUR user only
+                (JustMe, RunAsInvoker, no UAC) into %USERPROFILE%\miniconda3. It is NOT added to PATH and NOT
+                registered as the system Python (shell integration comes with the config step). The installer must
+                carry a valid Anaconda, Inc. signature. Also sets the user variable PYTHONUTF8=1.
+    CondaTools  Installs constructor, conda-build and nodejs into the base environment of that Miniconda. Anaconda's
+                default channels require accepting Anaconda's Terms of Service first: do it yourself with
+                `conda tos accept`, or pass -AcceptCondaTos to say YOU accept them (it only sets
+                CONDA_PLUGINS_AUTO_ACCEPT_TOS=yes for this one conda call).
     Git         Git for Windows, the official installer that git-scm.com links to (git-for-windows/git release),
                 installed for YOUR user only (/CURRENTUSER, RunAsInvoker, no UAC prompt) to
                 %LOCALAPPDATA%\Programs\Git. Its `cmd` folder goes on your USER PATH, and the user variable
@@ -65,6 +73,7 @@
   .\Install-VSCode.ps1
   .\Install-VSCode.ps1 -Install VSCode,Settings,BuildTools
   .\Install-VSCode.ps1 -Install Psmux,Ripgrep,Neovim,Yazi,Git,Eza,TreeSitter,Starship,PowerShell7,NerdFont
+  .\Install-VSCode.ps1 -Install Miniconda,CondaTools -AcceptCondaTos
   .\Install-VSCode.ps1 -Install Settings -ForceSettings
   .\Install-VSCode.ps1 -Extension ms-vscode-remote.remote-ssh
 #>
@@ -72,7 +81,7 @@
 param(
     [ValidateSet(
         'VSCode', 'Settings', 'BuildTools', 'Psmux', 'Ripgrep', 'Neovim', 'Yazi', 'Git', 'Eza', 'TreeSitter',
-        'Starship', 'PowerShell7', 'NerdFont')]
+        'Starship', 'PowerShell7', 'NerdFont', 'Miniconda', 'CondaTools')]
     [string[]]$Install = @('VSCode', 'Settings'),
     [ValidateSet('Auto', 'x64', 'arm64')]
     [string]$Architecture = 'Auto',
@@ -82,6 +91,7 @@ param(
     [string]$NerdFontName = 'SourceCodePro',
     [ValidatePattern('\A(latest|v[0-9]+(\.[0-9]+)+)\z')]
     [string]$NerdFontVersion = 'v3.5.1',
+    [switch]$AcceptCondaTos,
     [switch]$ForceSettings,
     [switch]$AllowUnverifiedDownloads,
     [switch]$Force
@@ -877,6 +887,108 @@ function Install-NerdFont {
         -ForegroundColor Green
 }
 
+# Anaconda's Windows installers are Authenticode-signed by Anaconda, Inc.
+function Assert-AnacondaSigned {
+    param([string]$Path)
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    $subject = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { '' }
+    if ($signature.Status -ne 'Valid' -or $subject -notlike '*Anaconda, Inc.*') {
+        throw "$Path is not validly signed by Anaconda, Inc. (status: $($signature.Status), signer: $subject)."
+    }
+}
+
+function Install-Miniconda {
+    $dir = [IO.Path]::Combine($env:USERPROFILE, 'miniconda3')
+    $condaExe = Join-Path $dir 'Scripts\conda.exe'
+    if ((Test-Path -LiteralPath $condaExe) -and -not $Force) {
+        Write-Host "Miniconda is already installed ($dir). Use -Force to run the installer again." `
+            -ForegroundColor Yellow
+    } else {
+        $arch = if ((Get-ArchKey) -eq 'arm64') { 'arm64' } else { 'x86_64' }
+        $name = "Miniconda3-latest-Windows-$arch.exe"
+        $installer = Get-Download -Url "https://repo.anaconda.com/miniconda/$name" -Name $name -MinBytes 20MB
+        try {
+            Assert-AnacondaSigned -Path $installer
+            # repo.anaconda.com lists a SHA-256 per file. Checked when found; the signature is the main check.
+            $page = (Invoke-WebRequest -Uri 'https://repo.anaconda.com/miniconda/' -UseBasicParsing).Content
+            $pattern = [regex]::Escape($name) + '[\s\S]{0,600}?\b([0-9a-fA-F]{64})\b'
+            if ([string]$page -match $pattern) {
+                $actual = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($actual -ne $Matches[1].ToLowerInvariant()) {
+                    throw "SHA-256 mismatch for $name. The installer was not run."
+                }
+                Write-Host 'SHA-256 verified.' -ForegroundColor Gray
+            } else {
+                Write-Warning "No SHA-256 for $name found on repo.anaconda.com; relying on the signature."
+            }
+
+            Write-Step 'Installing Miniconda (silent, current user; this takes a few minutes)'
+            # /D must be the last argument and must not be quoted.
+            $arguments = "/InstallationType=JustMe /RegisterPython=0 /AddToPath=0 /S /D=$dir"
+            $previousLayer = $env:__COMPAT_LAYER
+            $env:__COMPAT_LAYER = 'RunAsInvoker'
+            try {
+                $process = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
+            } finally {
+                $env:__COMPAT_LAYER = $previousLayer
+            }
+            if ($process.ExitCode -ne 0) {
+                throw "The Miniconda installer exited with code $($process.ExitCode)."
+            }
+        } finally {
+            Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $condaExe)) {
+        throw "The installer finished but $condaExe is missing."
+    }
+    Set-UserEnvironmentVariable -Name 'PYTHONUTF8' -Value '1'
+    $version = Invoke-Native -File $condaExe -Arguments @('--version')
+    if ($version.ExitCode -eq 0) {
+        Write-Host "Miniconda ready: $($version.Output) at $dir (not on PATH)." -ForegroundColor Green
+    } else {
+        Write-Warning "conda.exe did not run: $($version.Output)"
+        $script:SomethingFailed = $true
+    }
+}
+
+# constructor, conda-build and nodejs into the base environment of the Miniconda above.
+function Install-CondaTools {
+    $condaExe = [IO.Path]::Combine($env:USERPROFILE, 'miniconda3', 'Scripts', 'conda.exe')
+    if (-not (Test-Path -LiteralPath $condaExe)) {
+        throw "Miniconda is not installed at $condaExe. Run -Install Miniconda first."
+    }
+    Write-Step 'Installing constructor, conda-build and nodejs into the base environment'
+    $previousTos = $env:CONDA_PLUGINS_AUTO_ACCEPT_TOS
+    if ($AcceptCondaTos) {
+        $env:CONDA_PLUGINS_AUTO_ACCEPT_TOS = 'yes'
+    }
+    try {
+        $result = Invoke-Native -File $condaExe -Arguments @(
+            'install', '--name', 'base', '--yes', 'constructor', 'conda-build', 'nodejs')
+    } finally {
+        $env:CONDA_PLUGINS_AUTO_ACCEPT_TOS = $previousTos
+    }
+    if ($result.ExitCode -ne 0) {
+        if ($result.Output -match 'Terms of Service|TOS') {
+            throw ('Anaconda needs its Terms of Service accepted first. Run `conda tos accept`, or re-run with ' +
+                '-AcceptCondaTos to accept them. conda said: ' + $result.Output)
+        }
+        throw "conda install failed (exit code $($result.ExitCode)): $($result.Output)"
+    }
+    foreach ($package in 'constructor', 'conda-build', 'nodejs') {
+        $check = Invoke-Native -File $condaExe -Arguments @('list', '--name', 'base', "^$package`$")
+        $found = $check.Output -match "(?m)^$([regex]::Escape($package))\s"
+        if ($found) {
+            Write-Host "$package is installed." -ForegroundColor Green
+        } else {
+            Write-Warning "$package was not found in base after the install."
+            $script:SomethingFailed = $true
+        }
+    }
+}
+
 function Invoke-Main {
     if (Test-Selected 'VSCode') {
         Install-VSCode
@@ -897,6 +1009,12 @@ function Invoke-Main {
     }
     if (Test-Selected 'NerdFont') {
         Install-NerdFont
+    }
+    if (Test-Selected 'Miniconda') {
+        Install-Miniconda
+    }
+    if (Test-Selected 'CondaTools') {
+        Install-CondaTools
     }
     # Add further machine-build steps here, one function per step, each safe to re-run.
 }
