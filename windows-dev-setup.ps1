@@ -16,8 +16,15 @@
                 first install of the Visual Studio Installer needs administrator rights unless an administrator
                 has enabled the AllowStandardUserControl policy, so this only works on a machine set up that
                 way. If it fails, the exit code and the installer's log folder are reported. Opt-in only.
+    Psmux       psmux (tmux for Windows: psmux, pmux, tmux commands) from its GitHub release zip. No cargo and no
+                MSVC needed. Installed to %LOCALAPPDATA%\Programs\Psmux and added to your USER PATH.
 
-  Every download must carry a valid Microsoft Corporation signature before it is run. The script is safe to
+  Tools are added to this script ONE AT A TIME. Each GitHub tool is a row in $script:GitHubTools. Downloads from
+  GitHub must match the SHA-256 that GitHub publishes for the release asset (or its .sha256 file); without
+  one the install is refused unless you pass -AllowUnverifiedDownloads. Set GITHUB_TOKEN if GitHub's anonymous
+  API rate limit blocks you on a shared network.
+
+  Every Microsoft download must carry a valid Microsoft Corporation signature before it is run. The script is safe to
   re-run: anything already present is skipped (VS Code updates itself). -Force reinstalls VS Code and re-runs
   the Build Tools installer.
 
@@ -29,18 +36,20 @@
 .EXAMPLE
   .\Install-VSCode.ps1
   .\Install-VSCode.ps1 -Install VSCode,Settings,BuildTools
+  .\Install-VSCode.ps1 -Install Psmux
   .\Install-VSCode.ps1 -Install Settings -ForceSettings
   .\Install-VSCode.ps1 -Extension ms-vscode-remote.remote-ssh
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('VSCode', 'Settings', 'BuildTools')]
+    [ValidateSet('VSCode', 'Settings', 'BuildTools', 'Psmux')]
     [string[]]$Install = @('VSCode', 'Settings'),
     [ValidateSet('Auto', 'x64', 'arm64')]
     [string]$Architecture = 'Auto',
     [ValidatePattern('\A[A-Za-z0-9][A-Za-z0-9-]*\.[A-Za-z0-9][A-Za-z0-9-]*\z')]
     [string[]]$Extension = @('ms-python.python', 'charliermarsh.ruff', 'ms-toolsai.jupyter'),
     [switch]$ForceSettings,
+    [switch]$AllowUnverifiedDownloads,
     [switch]$Force
 )
 
@@ -85,6 +94,17 @@ $script:VSCodeSettings = [ordered]@{
     # NOTE: this lets VS Code run tasks and extensions from ANY folder you open without asking.
     'security.workspace.trust.enabled' = $false
     'window.restoreWindows' = 'all'
+}
+
+# GitHub-release tools. One row per tool, added one at a time. Pattern picks the zip for each architecture,
+# Exe is the file whose folder goes on PATH. The zip is unpacked as-is into %LOCALAPPDATA%\Programs\<Name>.
+$script:ToolsRoot = [IO.Path]::Combine($env:LOCALAPPDATA, 'Programs')
+$script:GitHubTools = [ordered]@{
+    Psmux = @{
+        Repo = 'marlocarlo/psmux'
+        Pattern = @{ x64 = '(?i)windows-x64.*\.zip\z'; arm64 = '(?i)windows-arm64.*\.zip\z' }
+        Exe = 'psmux.exe'
+    }
 }
 
 function Write-Step {
@@ -153,18 +173,20 @@ function Get-InstalledCodeCmd {
     $null
 }
 
-function Get-VSCodePlatform {
-    if ($Architecture -eq 'x64') {
-        return 'win32-x64-user'
-    }
-    if ($Architecture -eq 'arm64') {
-        return 'win32-arm64-user'
+# Returns 'x64' or 'arm64'.
+function Get-ArchKey {
+    if ($Architecture -ne 'Auto') {
+        return $Architecture
     }
     $osArchitecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
     if ($osArchitecture -eq [Runtime.InteropServices.Architecture]::Arm64) {
-        return 'win32-arm64-user'
+        return 'arm64'
     }
-    'win32-x64-user'
+    'x64'
+}
+
+function Get-VSCodePlatform {
+    "win32-$(Get-ArchKey)-user"
 }
 
 function Install-VSCode {
@@ -377,6 +399,188 @@ function Install-BuildTools {
     Write-Host "Verified C++ toolset at: $vcTools" -ForegroundColor Green
 }
 
+# Zip extraction that refuses any entry that would land outside the destination (zip-slip).
+function Expand-ZipSafely {
+    param([string]$ZipPath, [string]$Destination)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $null = New-Item -ItemType Directory -Path $Destination -Force
+    $root = [IO.Path]::GetFullPath($Destination).TrimEnd('\') + '\'
+    $archive = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        foreach ($entry in $archive.Entries) {
+            $target = [IO.Path]::GetFullPath([IO.Path]::Combine($Destination, $entry.FullName))
+            if (-not $target.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "The archive contains an unsafe path: $($entry.FullName)"
+            }
+            if ($entry.Name -eq '') {
+                $null = New-Item -ItemType Directory -Path $target -Force
+                continue
+            }
+            $null = New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+        }
+    } finally {
+        $archive.Dispose()
+    }
+}
+
+# Tells running programs (Explorer, so new terminals) that environment variables changed. Best effort: Add-Type can
+# be blocked on locked-down machines, in which case a new sign-in picks the change up.
+$script:NativeMethods = @'
+[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+public static extern IntPtr SendMessageTimeout(
+    IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam,
+    uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+'@
+
+function Send-EnvironmentChange {
+    try {
+        if (-not ('PanelSetup.NativeMethods' -as [type])) {
+            Add-Type -Namespace PanelSetup -Name NativeMethods -MemberDefinition $script:NativeMethods
+        }
+        $result = [UIntPtr]::Zero
+        $null = [PanelSetup.NativeMethods]::SendMessageTimeout(
+            [IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
+    } catch {
+        Write-Warning 'Could not broadcast the PATH change. Open a new terminal, or sign out and in.'
+    }
+}
+
+# Adds a folder to the USER PATH (HKCU, no elevation) without expanding or damaging existing entries.
+function Add-UserPath {
+    param([string]$Directory)
+    $normalized = $Directory.TrimEnd('\')
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    try {
+        $none = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+        $entries = @(([string]$key.GetValue('Path', '', $none)) -split ';' | Where-Object { $_ })
+        $present = $entries | Where-Object {
+            [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') -ieq $normalized
+        }
+        if (-not $present) {
+            $value = ($entries + $normalized) -join ';'
+            $key.SetValue('Path', $value, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+            Write-Host "Added $normalized to your user PATH." -ForegroundColor Gray
+            Send-EnvironmentChange
+        }
+    } finally {
+        $key.Dispose()
+    }
+    if (($env:Path -split ';') -notcontains $normalized) {
+        $env:Path = "$normalized;$env:Path"
+    }
+}
+
+function Get-LatestRelease {
+    param([string]$Repo)
+    $headers = @{ 'User-Agent' = 'Install-VSCode.ps1'; Accept = 'application/vnd.github+json' }
+    if ($env:GITHUB_TOKEN) {
+        $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN"
+    }
+    try {
+        Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers $headers
+    } catch {
+        throw "Could not read the latest release of $Repo (rate limited? set GITHUB_TOKEN): $($_.Exception.Message)"
+    }
+}
+
+# The SHA-256 GitHub publishes for an asset: its API digest, else a sibling .sha256 file. $null if neither exists.
+function Get-ExpectedSha256 {
+    param($Release, $Asset)
+    if ($Asset.digest -match '\Asha256:([0-9a-fA-F]{64})\z') {
+        return $Matches[1].ToLowerInvariant()
+    }
+    $names = "$($Asset.name).sha256", "$($Asset.name).sha256sum"
+    $sidecar = $Release.assets | Where-Object { $_.name -in $names } | Select-Object -First 1
+    if (-not $sidecar) {
+        return $null
+    }
+    $content = (Invoke-WebRequest -Uri $sidecar.browser_download_url -UseBasicParsing).Content
+    $text = if ($content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($content) } else { [string]$content }
+    if ($text -match '(?i)\b([0-9a-f]{64})\b') {
+        return $Matches[1].ToLowerInvariant()
+    }
+    $null
+}
+
+function Install-GitHubTool {
+    param([string]$Name)
+    $tool = $script:GitHubTools[$Name]
+    $installDir = Join-Path $script:ToolsRoot $Name
+    $found = Get-ChildItem -LiteralPath $installDir -Filter $tool.Exe -Recurse -File -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($found -and -not $Force) {
+        Write-Host "$Name is already installed ($($found.DirectoryName)). Use -Force to reinstall." `
+            -ForegroundColor Yellow
+        Add-UserPath -Directory $found.DirectoryName
+        return
+    }
+
+    $release = Get-LatestRelease -Repo $tool.Repo
+    $pattern = $tool.Pattern[(Get-ArchKey)]
+    $asset = $release.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1
+    if (-not $asset) {
+        throw "No $Name asset matching '$pattern' in release $($release.tag_name) of $($tool.Repo)."
+    }
+    # API values are untrusted input: accept only a plain file name and a github.com download URL.
+    $safeName = $asset.name -match '\A[A-Za-z0-9._+-]+\z'
+    $safeUrl = $asset.browser_download_url -match '\Ahttps://github\.com/'
+    if (-not ($safeName -and $safeUrl)) {
+        throw "Refusing unexpected release asset '$($asset.name)'."
+    }
+
+    Write-Step "Installing $Name $($release.tag_name)"
+    $zip = Get-Download -Url $asset.browser_download_url -Name $asset.name -MinBytes 10KB
+    $staging = Join-Path $script:WorkDir "extract-$Name"
+    try {
+        $expected = Get-ExpectedSha256 -Release $release -Asset $asset
+        if ($expected) {
+            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
+                throw "SHA-256 mismatch for $($asset.name). The download was not installed."
+            }
+            Write-Host 'SHA-256 verified.' -ForegroundColor Gray
+        } elseif ($AllowUnverifiedDownloads) {
+            Write-Warning "No published SHA-256 for $($asset.name); continuing (-AllowUnverifiedDownloads)."
+        } else {
+            throw "No published SHA-256 for $($asset.name). Pass -AllowUnverifiedDownloads to install it anyway."
+        }
+
+        if (Test-Path -LiteralPath $staging) {
+            Remove-Item -LiteralPath $staging -Recurse -Force
+        }
+        Expand-ZipSafely -ZipPath $zip -Destination $staging
+
+        # Archives often wrap everything in one folder; unwrap it.
+        $top = @(Get-ChildItem -LiteralPath $staging)
+        $source = if ($top.Count -eq 1 -and $top[0].PSIsContainer) { $top[0].FullName } else { $staging }
+
+        if (Test-Path -LiteralPath $installDir) {
+            try {
+                Remove-Item -LiteralPath $installDir -Recurse -Force
+            } catch {
+                throw "Could not replace $installDir (is $Name running?): $($_.Exception.Message)"
+            }
+        }
+        $null = New-Item -ItemType Directory -Path $installDir -Force
+        Copy-Item -Path (Join-Path $source '*') -Destination $installDir -Recurse -Force
+    } finally {
+        Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    $found = Get-ChildItem -LiteralPath $installDir -Filter $tool.Exe -Recurse -File | Select-Object -First 1
+    if (-not $found) {
+        throw "Installed $Name but $($tool.Exe) was not found under $installDir."
+    }
+    Add-UserPath -Directory $found.DirectoryName
+    $version = Invoke-Native -File $found.FullName -Arguments @('--version')
+    if ($version.ExitCode -eq 0 -and $version.Output) {
+        Write-Host "$Name version: $(($version.Output -split "`r?`n")[0])" -ForegroundColor Green
+    } else {
+        Write-Host "$Name installed to $($found.DirectoryName)." -ForegroundColor Green
+    }
+}
+
 function Invoke-Main {
     if (Test-Selected 'VSCode') {
         Install-VSCode
@@ -386,6 +590,11 @@ function Invoke-Main {
     }
     if (Test-Selected 'BuildTools') {
         Install-BuildTools
+    }
+    foreach ($name in $script:GitHubTools.Keys) {
+        if (Test-Selected $name) {
+            Install-GitHubTool -Name $name
+        }
     }
     # Add further machine-build steps here, one function per step, each safe to re-run.
 }
