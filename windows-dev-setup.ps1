@@ -33,6 +33,9 @@
     Starship    Starship prompt (`starship`) from the starship/starship release zip. Installed to
                 %LOCALAPPDATA%\Programs\Starship and added to your USER PATH. It does nothing until your shell
                 profile runs `starship init`; that comes with the config step.
+    PowerShell7 PowerShell 7 (`pwsh`) from the PowerShell/PowerShell release zip (not the MSI/MSIX, which need
+                elevation or the Store). Installed to %LOCALAPPDATA%\Programs\PowerShell7 and added to your USER
+                PATH. It sits beside Windows PowerShell 5.1; it does not replace it.
     Git         Git for Windows, the official installer that git-scm.com links to (git-for-windows/git release),
                 installed for YOUR user only (/CURRENTUSER, RunAsInvoker, no UAC prompt) to
                 %LOCALAPPDATA%\Programs\Git. Its `cmd` folder goes on your USER PATH, and the user variable
@@ -55,7 +58,7 @@
 .EXAMPLE
   .\Install-VSCode.ps1
   .\Install-VSCode.ps1 -Install VSCode,Settings,BuildTools
-  .\Install-VSCode.ps1 -Install Psmux,Ripgrep,Neovim,Yazi,Git,Eza,TreeSitter,Starship
+  .\Install-VSCode.ps1 -Install Psmux,Ripgrep,Neovim,Yazi,Git,Eza,TreeSitter,Starship,PowerShell7
   .\Install-VSCode.ps1 -Install Settings -ForceSettings
   .\Install-VSCode.ps1 -Extension ms-vscode-remote.remote-ssh
 #>
@@ -63,7 +66,7 @@
 param(
     [ValidateSet(
         'VSCode', 'Settings', 'BuildTools', 'Psmux', 'Ripgrep', 'Neovim', 'Yazi', 'Git', 'Eza', 'TreeSitter',
-        'Starship')]
+        'Starship', 'PowerShell7')]
     [string[]]$Install = @('VSCode', 'Settings'),
     [ValidateSet('Auto', 'x64', 'arm64')]
     [string]$Architecture = 'Auto',
@@ -166,6 +169,14 @@ $script:GitHubTools = [ordered]@{
             arm64 = '(?i)\Astarship-aarch64-pc-windows-msvc\.zip\z'
         }
         Exe = 'starship.exe'
+    }
+    PowerShell7 = @{
+        Repo = 'PowerShell/PowerShell'
+        Pattern = @{
+            x64 = '(?i)\APowerShell-[0-9.]+-win-x64\.zip\z'
+            arm64 = '(?i)\APowerShell-[0-9.]+-win-arm64\.zip\z'
+        }
+        Exe = 'pwsh.exe'
     }
 }
 
@@ -598,8 +609,12 @@ function Get-ExpectedSha256 {
         $line = '(?m)\b([0-9a-fA-F]{64})[ \t]+\*?(?:\./\S*/)?' + [regex]::Escape($Asset.name) + '[ \t]*\r?$'
         # Git for Windows uses a markdown table row instead: "| <file name> | <sha256> |".
         $row = '(?m)\|[ \t]*' + [regex]::Escape($Asset.name) + '[ \t]*\|[ \t]*([0-9a-fA-F]{64})[ \t]*\|'
-        if ([string]$Release.body -match $line -or [string]$Release.body -match $row) {
-            return $Matches[1].ToLowerInvariant()
+        # PowerShell lists a bullet with the file name, then a bullet with its hash on the next line.
+        $next = '(?m)' + [regex]::Escape($Asset.name) + '[ \t]*\r?\n[ \t]*[-*\u2022]?[ \t]*([0-9a-fA-F]{64})\b'
+        foreach ($candidate in $line, $row, $next) {
+            if ([string]$Release.body -match $candidate) {
+                return $Matches[1].ToLowerInvariant()
+            }
         }
         return $null
     }
