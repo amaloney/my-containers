@@ -24,6 +24,9 @@
                 %LOCALAPPDATA%\Programs\Neovim and its bin folder is added to your USER PATH.
     Yazi        Yazi terminal file manager (`yazi`, `ya`) from the sxyazi/yazi release zip. Installed to
                 %LOCALAPPDATA%\Programs\Yazi and added to your USER PATH. Theme and config come in a later step.
+    Eza         eza (`eza`, a modern `ls`) from the eza-community/eza release zip. Installed to
+                %LOCALAPPDATA%\Programs\Eza and added to your USER PATH. Only an x64 Windows build is
+                published; it also runs on Windows on ARM through emulation.
     Git         Git for Windows, the official installer that git-scm.com links to (git-for-windows/git release),
                 installed for YOUR user only (/CURRENTUSER, RunAsInvoker, no UAC prompt) to
                 %LOCALAPPDATA%\Programs\Git. Its `cmd` folder goes on your USER PATH, and the user variable
@@ -46,13 +49,13 @@
 .EXAMPLE
   .\Install-VSCode.ps1
   .\Install-VSCode.ps1 -Install VSCode,Settings,BuildTools
-  .\Install-VSCode.ps1 -Install Psmux,Ripgrep,Neovim,Yazi,Git
+  .\Install-VSCode.ps1 -Install Psmux,Ripgrep,Neovim,Yazi,Git,Eza
   .\Install-VSCode.ps1 -Install Settings -ForceSettings
   .\Install-VSCode.ps1 -Extension ms-vscode-remote.remote-ssh
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('VSCode', 'Settings', 'BuildTools', 'Psmux', 'Ripgrep', 'Neovim', 'Yazi', 'Git')]
+    [ValidateSet('VSCode', 'Settings', 'BuildTools', 'Psmux', 'Ripgrep', 'Neovim', 'Yazi', 'Git', 'Eza')]
     [string[]]$Install = @('VSCode', 'Settings'),
     [ValidateSet('Auto', 'x64', 'arm64')]
     [string]$Architecture = 'Auto',
@@ -132,6 +135,15 @@ $script:GitHubTools = [ordered]@{
             arm64 = '(?i)\Ayazi-aarch64-pc-windows-msvc\.zip\z'
         }
         Exe = 'yazi.exe'
+    }
+    Eza = @{
+        Repo = 'eza-community/eza'
+        # Only an x64 Windows build is published; Windows on ARM runs it under emulation.
+        Pattern = @{
+            x64 = '(?i)\Aeza\.exe_x86_64-pc-windows-gnu\.zip\z'
+            arm64 = '(?i)\Aeza\.exe_x86_64-pc-windows-gnu\.zip\z'
+        }
+        Exe = 'eza.exe'
     }
 }
 
@@ -539,7 +551,7 @@ function Get-ExpectedSha256 {
     $sidecar = $Release.assets | Where-Object { $_.name -in $names } | Select-Object -First 1
     if (-not $sidecar) {
         # Some projects (Neovim) list "<sha256>  <file name>" lines in the release notes instead.
-        $line = '(?m)\b([0-9a-fA-F]{64})[ \t]+\*?' + [regex]::Escape($Asset.name) + '[ \t]*\r?$'
+        $line = '(?m)\b([0-9a-fA-F]{64})[ \t]+\*?(?:\./\S*/)?' + [regex]::Escape($Asset.name) + '[ \t]*\r?$'
         # Git for Windows uses a markdown table row instead: "| <file name> | <sha256> |".
         $row = '(?m)\|[ \t]*' + [regex]::Escape($Asset.name) + '[ \t]*\|[ \t]*([0-9a-fA-F]{64})[ \t]*\|'
         if ([string]$Release.body -match $line -or [string]$Release.body -match $row) {
