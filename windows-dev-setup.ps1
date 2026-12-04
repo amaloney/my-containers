@@ -18,6 +18,10 @@
                 way. If it fails, the exit code and the installer's log folder are reported. Opt-in only.
     Psmux       psmux (tmux for Windows: psmux, pmux, tmux commands) from its GitHub release zip. No cargo and no
                 MSVC needed. Installed to %LOCALAPPDATA%\Programs\Psmux and added to your USER PATH.
+    Ripgrep     ripgrep (`rg`, fast recursive grep) from the BurntSushi/ripgrep release zip (MSVC build).
+                Installed to %LOCALAPPDATA%\Programs\Ripgrep and added to your USER PATH.
+    Neovim      Neovim (`nvim`) from the neovim/neovim release zip. Installed to
+                %LOCALAPPDATA%\Programs\Neovim and its bin folder is added to your USER PATH.
 
   Tools are added to this script ONE AT A TIME. Each GitHub tool is a row in $script:GitHubTools. Downloads from
   GitHub must match the SHA-256 that GitHub publishes for the release asset (or its .sha256 file); without
@@ -36,13 +40,13 @@
 .EXAMPLE
   .\Install-VSCode.ps1
   .\Install-VSCode.ps1 -Install VSCode,Settings,BuildTools
-  .\Install-VSCode.ps1 -Install Psmux
+  .\Install-VSCode.ps1 -Install Psmux,Ripgrep,Neovim
   .\Install-VSCode.ps1 -Install Settings -ForceSettings
   .\Install-VSCode.ps1 -Extension ms-vscode-remote.remote-ssh
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('VSCode', 'Settings', 'BuildTools', 'Psmux')]
+    [ValidateSet('VSCode', 'Settings', 'BuildTools', 'Psmux', 'Ripgrep', 'Neovim')]
     [string[]]$Install = @('VSCode', 'Settings'),
     [ValidateSet('Auto', 'x64', 'arm64')]
     [string]$Architecture = 'Auto',
@@ -104,6 +108,16 @@ $script:GitHubTools = [ordered]@{
         Repo = 'marlocarlo/psmux'
         Pattern = @{ x64 = '(?i)windows-x64.*\.zip\z'; arm64 = '(?i)windows-arm64.*\.zip\z' }
         Exe = 'psmux.exe'
+    }
+    Ripgrep = @{
+        Repo = 'BurntSushi/ripgrep'
+        Pattern = @{ x64 = '(?i)x86_64-pc-windows-msvc\.zip\z'; arm64 = '(?i)aarch64-pc-windows-msvc\.zip\z' }
+        Exe = 'rg.exe'
+    }
+    Neovim = @{
+        Repo = 'neovim/neovim'
+        Pattern = @{ x64 = '(?i)\Anvim-win64\.zip\z'; arm64 = '(?i)\Anvim-win-arm64\.zip\z' }
+        Exe = 'nvim.exe'
     }
 }
 
@@ -484,7 +498,8 @@ function Get-LatestRelease {
     }
 }
 
-# The SHA-256 GitHub publishes for an asset: its API digest, else a sibling .sha256 file. $null if neither exists.
+# The SHA-256 published for an asset: GitHub's API digest, else a sibling .sha256 file, else a line in the release
+# notes. $null if none exists.
 function Get-ExpectedSha256 {
     param($Release, $Asset)
     if ($Asset.digest -match '\Asha256:([0-9a-fA-F]{64})\z') {
@@ -493,6 +508,11 @@ function Get-ExpectedSha256 {
     $names = "$($Asset.name).sha256", "$($Asset.name).sha256sum"
     $sidecar = $Release.assets | Where-Object { $_.name -in $names } | Select-Object -First 1
     if (-not $sidecar) {
+        # Some projects (Neovim) list "<sha256>  <file name>" lines in the release notes instead.
+        $line = '(?m)\b([0-9a-fA-F]{64})[ \t]+\*?' + [regex]::Escape($Asset.name) + '[ \t]*\r?$'
+        if ([string]$Release.body -match $line) {
+            return $Matches[1].ToLowerInvariant()
+        }
         return $null
     }
     $content = (Invoke-WebRequest -Uri $sidecar.browser_download_url -UseBasicParsing).Content
