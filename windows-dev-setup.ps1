@@ -911,15 +911,22 @@ function Install-NerdFont {
         }
         foreach ($font in $fonts) {
             $target = Join-Path $fontDir $font.Name
-            try {
-                Copy-Item -LiteralPath $font.FullName -Destination $target -Force
-            } catch {
-                throw "Could not write $target (is the font in use? close apps using it): $($_.Exception.Message)"
+            # A font that already exists is skipped: it may be locked by the terminal using it.
+            if ([IO.File]::Exists($target)) {
+                Write-Host "Skipped $($font.Name) (already installed)." -ForegroundColor Gray
+            } else {
+                try {
+                    Copy-Item -LiteralPath $font.FullName -Destination $target
+                    Write-Host "Installed font $($font.Name)" -ForegroundColor Gray
+                } catch {
+                    Write-Warning "Could not write $target : $_"
+                    $script:SomethingFailed = $true
+                    continue
+                }
             }
             $valueName = "$([IO.Path]::GetFileNameWithoutExtension($font.Name)) (TrueType)"
             $null = New-ItemProperty -Path $regPath -Name $valueName -Value $target -PropertyType String -Force
             $null = [PanelSetup.NativeMethods]::AddFontResourceW($target)
-            Write-Host "Installed font $($font.Name)" -ForegroundColor Gray
         }
         # Tell running programs a font was added (WM_FONTCHANGE).
         $result = [UIntPtr]::Zero
