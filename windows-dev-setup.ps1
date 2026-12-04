@@ -113,6 +113,10 @@
                      `nvim` start bootstraps lazy.nvim, which needs git on PATH (and Mason needs node and python
                      on PATH for some tools).
 
+    All              Runs WindowsTerminal plus every step above whose folder exists in -ConfigSource (a step with
+                     no folder there, such as Yazi today, is skipped and listed). It can be combined with nothing
+                     else; list steps by name instead when you want only some.
+
   -ConfigSource is a folder holding one sub-folder per tool (yazi, eza, starship, conda, git, powershell, psmux,
   ruff, nvim), e.g. your repo's `configs`.
 
@@ -137,6 +141,8 @@
   .\windows-dev-setup.ps1 -Install Miniconda,CondaTools -AcceptCondaTos
   .\windows-dev-setup.ps1 -Install NerdFont -Configure WindowsTerminal
   .\windows-dev-setup.ps1 -Configure Eza,Starship,Conda,Psmux,Ruff,PowerShell -ConfigSource C:\path\to\configs
+  .\windows-dev-setup.ps1 -Configure All -ConfigSource C:\path\to\configs `
+    -GitUserName 'A B' -GitUserEmail a@b.c
   .\windows-dev-setup.ps1 -Configure Git -ConfigSource C:\path\to\configs -GitUserName 'A B' -GitUserEmail a@b.c
   .\windows-dev-setup.ps1 -Install Settings -ForceSettings
   .\windows-dev-setup.ps1 -Extension ms-vscode-remote.remote-ssh
@@ -155,7 +161,9 @@ param(
     [string]$NerdFontName = 'SourceCodePro',
     [ValidatePattern('\A(latest|v[0-9]+(\.[0-9]+)+)\z')]
     [string]$NerdFontVersion = 'v3.5.1',
-    [ValidateSet('WindowsTerminal', 'Yazi', 'Eza', 'Starship', 'Conda', 'Git', 'PowerShell', 'Psmux', 'Ruff', 'Neovim')]
+    [ValidateSet(
+        'WindowsTerminal', 'Yazi', 'Eza', 'Starship', 'Conda', 'Git', 'PowerShell', 'Psmux', 'Ruff', 'Neovim',
+        'All')]
     [string[]]$Configure = @(),
     [string]$TerminalFontFace = 'SauceCodePro Nerd Font Mono',
     [string]$ConfigSource,
@@ -178,6 +186,28 @@ $env:_INSTALL_VSCODE_RUNNING = '1'
 # Windows PowerShell 5.1 may default to older TLS versions; Microsoft's servers need TLS 1.2.
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor
     [Net.SecurityProtocolType]::Tls12
+
+# -Configure All: WindowsTerminal (needs no folder) plus each step whose folder exists in -ConfigSource.
+if ($Configure -contains 'All') {
+    $configFolders = [ordered]@{
+        Yazi = 'yazi'; Eza = 'eza'; Starship = 'starship'; Conda = 'conda'; Git = 'git'
+        PowerShell = 'powershell'; Psmux = 'psmux'; Ruff = 'ruff'; Neovim = 'nvim'
+    }
+    $expanded = @('WindowsTerminal')
+    $skipped = @()
+    foreach ($name in $configFolders.Keys) {
+        if ($ConfigSource -and [IO.Directory]::Exists((Join-Path $ConfigSource $configFolders[$name]))) {
+            $expanded += $name
+        } else {
+            $skipped += $name
+        }
+    }
+    $Configure = $expanded
+    Write-Host "-Configure All: $($expanded -join ', ')" -ForegroundColor Cyan
+    if ($skipped.Count -gt 0) {
+        Write-Host "  skipped (no folder in -ConfigSource): $($skipped -join ', ')" -ForegroundColor Yellow
+    }
+}
 
 $script:UserInstallDir = [IO.Path]::Combine($env:LOCALAPPDATA, 'Programs', 'Microsoft VS Code')
 $script:SystemInstallDir = [IO.Path]::Combine($env:ProgramFiles, 'Microsoft VS Code')
