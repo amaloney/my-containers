@@ -59,6 +59,23 @@ return {
          },
       },
       config = function(_, opts)
+         -- Build from pre-fetched sources (lib/ts_sources.lua) instead of downloading them with curl.
+         vim.api.nvim_create_autocmd("User", {
+            pattern = "TSUpdate",
+            callback = function()
+               local sources = require("lib.ts_sources")
+               for lang, entry in pairs(require("nvim-treesitter.parsers")) do
+                  if type(entry) == "table" and entry.install_info and vim.fn.isdirectory(sources.dir(lang)) == 1 then
+                     entry.install_info.path = sources.dir(lang)
+                     entry.install_info.url = nil
+                  end
+               end
+            end,
+         })
+         vim.api.nvim_create_user_command("TSFetchSources", function(cmd)
+            require("lib.ts_sources").fetch(#cmd.fargs > 0 and cmd.fargs or opts.install)
+         end, { nargs = "*", desc = "Download parser sources with PowerShell" })
+
          require("nvim-treesitter").setup()
 
          -- Install parsers
