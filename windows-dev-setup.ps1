@@ -431,6 +431,42 @@ function Set-VSCodeSettings {
     [IO.File]::WriteAllText($path, ($current | ConvertTo-Json -Depth 10), $script:Utf8)
 }
 
+# Reads settings.json back from disk and reports, key by key, whether the managed value is what VS Code will use.
+function Test-VSCodeSettings {
+    $path = [IO.Path]::Combine($env:APPDATA, 'Code', 'User', 'settings.json')
+    if (-not [IO.File]::Exists($path)) {
+        Write-Warning "Verify: $path does not exist, so no VS Code setting is applied."
+        $script:SomethingFailed = $true
+        return
+    }
+    try {
+        $actual = (Remove-JsoncExtras -Text ([IO.File]::ReadAllText($path))) | ConvertFrom-Json
+    } catch {
+        Write-Warning "Verify: could not parse $path : $($_.Exception.Message)"
+        $script:SomethingFailed = $true
+        return
+    }
+    $applied = 0
+    $kept = @()
+    foreach ($key in $script:VSCodeSettings.Keys) {
+        $property = $actual.PSObject.Properties[$key]
+        $want = ConvertTo-Json -InputObject $script:VSCodeSettings[$key] -Compress -Depth 10
+        $have = if ($property) { ConvertTo-Json -InputObject $property.Value -Compress -Depth 10 } else { '(missing)' }
+        if ($have -eq $want) {
+            $applied++
+        } else {
+            $kept += "$key = $have (wanted $want)"
+        }
+    }
+    Write-Host "Verify: $applied of $($script:VSCodeSettings.Count) VS Code settings match." -ForegroundColor Green
+    foreach ($line in $kept) {
+        Write-Host "  differs: $line" -ForegroundColor Yellow
+    }
+    if ($kept.Count -gt 0) {
+        Write-Host '  Your own values were kept. Use -ForceSettings to replace them.' -ForegroundColor Yellow
+    }
+}
+
 # Returns the install path of a Visual Studio instance that has the C++ x86/x64 toolset, or $null.
 function Get-VCToolsPath {
     $vswhere = [IO.Path]::Combine(${env:ProgramFiles(x86)}, 'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
@@ -995,6 +1031,7 @@ function Invoke-Main {
     }
     if (Test-Selected 'Settings') {
         Set-VSCodeSettings
+        Test-VSCodeSettings
     }
     if (Test-Selected 'BuildTools') {
         Install-BuildTools
