@@ -55,6 +55,12 @@
                 %LOCALAPPDATA%\Programs\Git. Its `cmd` folder goes on your USER PATH, and the user variable
                 YAZI_FILE_ONE is set to the bundled usr\bin\file.exe, which Yazi uses to detect file types.
 
+  Configuration (-Configure, default none; add names one at a time as each tool is confirmed):
+    WindowsTerminal  Sets profiles.defaults.font.face in Windows Terminal's settings.json to -TerminalFontFace
+                     (default "SauceCodePro Nerd Font Mono", the Mono variant of the NerdFont step). Other settings
+                     and the file's own content are kept; the original is backed up once as settings.json.bak.
+                     Then reads the file back and reports whether the font is applied.
+
   Tools are added to this script ONE AT A TIME. Each GitHub tool is a row in $script:GitHubTools. Downloads from
   GitHub must match the SHA-256 that GitHub publishes for the release asset (or its .sha256 file); without
   one the install is refused unless you pass -AllowUnverifiedDownloads. Set GITHUB_TOKEN if GitHub's anonymous
@@ -74,6 +80,7 @@
   .\Install-VSCode.ps1 -Install VSCode,Settings,BuildTools
   .\Install-VSCode.ps1 -Install Psmux,Ripgrep,Neovim,Yazi,Git,Eza,TreeSitter,Starship,PowerShell7,NerdFont
   .\Install-VSCode.ps1 -Install Miniconda,CondaTools -AcceptCondaTos
+  .\Install-VSCode.ps1 -Install NerdFont -Configure WindowsTerminal
   .\Install-VSCode.ps1 -Install Settings -ForceSettings
   .\Install-VSCode.ps1 -Extension ms-vscode-remote.remote-ssh
 #>
@@ -91,6 +98,9 @@ param(
     [string]$NerdFontName = 'SourceCodePro',
     [ValidatePattern('\A(latest|v[0-9]+(\.[0-9]+)+)\z')]
     [string]$NerdFontVersion = 'v3.5.1',
+    [ValidateSet('WindowsTerminal')]
+    [string[]]$Configure = @(),
+    [string]$TerminalFontFace = 'SauceCodePro Nerd Font Mono',
     [switch]$AcceptCondaTos,
     [switch]$ForceSettings,
     [switch]$AllowUnverifiedDownloads,
@@ -886,11 +896,11 @@ function Install-NerdFont {
         }
         Expand-ZipSafely -ZipPath $zip -Destination $staging
 
-        # Every weight of the proportional "NerdFont" family. The Mono and Propo variants are left out.
+        # Every weight of the "NerdFont" and "NerdFontMono" families (the terminal uses Mono). Propo is left out.
         $fonts = @(Get-ChildItem -LiteralPath $staging -Recurse -File |
-            Where-Object { $_.Name -match '(?i)NerdFont-[A-Za-z]+\.(ttf|otf)\z' })
+            Where-Object { $_.Name -match '(?i)NerdFont(Mono)?-[A-Za-z]+\.(ttf|otf)\z' })
         if ($fonts.Count -eq 0) {
-            throw "No '*NerdFont-<style>' font files in $($asset.name)."
+            throw "No '*NerdFont[Mono]-<style>' font files in $($asset.name)."
         }
         $null = New-Item -ItemType Directory -Path $fontDir -Force
         if (-not (Test-Path -LiteralPath $regPath)) {
@@ -1025,6 +1035,86 @@ function Install-CondaTools {
     }
 }
 
+function Test-Configured {
+    param([string]$Name)
+    $Name -in $Configure
+}
+
+# Returns the child object $Name of $Parent, creating (or replacing a non-object value with) an empty object.
+function Get-OrAddJsonObject {
+    param($Parent, [string]$Name)
+    $existing = $Parent.PSObject.Properties[$Name]
+    if ($existing -and $existing.Value -is [pscustomobject]) {
+        return $existing.Value
+    }
+    $child = New-Object pscustomobject
+    $Parent | Add-Member -NotePropertyName $Name -NotePropertyValue $child -Force
+    $child
+}
+
+# Sets profiles.defaults.font.face in each installed Windows Terminal (stable and preview), then reads it back.
+function Set-WindowsTerminalFont {
+    $packages = Join-Path $env:LOCALAPPDATA 'Packages'
+    $localState = @(
+        (Join-Path $packages 'Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState'),
+        (Join-Path $packages 'Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe\LocalState')
+    ) | Where-Object { [IO.Directory]::Exists($_) }
+    if (-not $localState) {
+        Write-Warning 'Windows Terminal is not installed for this user (no LocalState folder); font not configured.'
+        $script:SomethingFailed = $true
+        return
+    }
+
+    $fontDir = [IO.Path]::Combine($env:LOCALAPPDATA, 'Microsoft', 'Windows', 'Fonts')
+    $fontFiles = @(Get-ChildItem -LiteralPath $fontDir -Filter '*NerdFontMono-*' -File -ErrorAction SilentlyContinue)
+    if ($fontFiles.Count -eq 0) {
+        Write-Warning "No Nerd Font Mono files in $fontDir. Run -Install NerdFont first, or the font will not show."
+    }
+
+    foreach ($dir in $localState) {
+        $path = Join-Path $dir 'settings.json'
+        Write-Step "Configuring Windows Terminal font in $path"
+        $settings = $null
+        if ([IO.File]::Exists($path) -and -not [string]::IsNullOrWhiteSpace([IO.File]::ReadAllText($path))) {
+            try {
+                $settings = (Remove-JsoncExtras -Text ([IO.File]::ReadAllText($path))) | ConvertFrom-Json
+            } catch {
+                # Never overwrite a file we could not read: it holds the user's own settings.
+                Write-Warning "Could not parse $path, so it was left untouched: $($_.Exception.Message)"
+                $script:SomethingFailed = $true
+                continue
+            }
+            if (-not [IO.File]::Exists("$path.bak")) {
+                Copy-Item -LiteralPath $path -Destination "$path.bak"
+                Write-Host "Backed up the original to $path.bak (comments are not kept in the rewritten file)."
+            }
+        } else {
+            # Windows Terminal never ran yet: write a minimal file; it fills in its default profiles on first start.
+            $settings = '{"$schema":"https://aka.ms/terminal-profiles-schema","profiles":{"defaults":{},"list":[]}}' |
+                ConvertFrom-Json
+        }
+
+        if ($settings.PSObject.Properties['profiles'] -and $settings.profiles -isnot [pscustomobject]) {
+            Write-Warning "$path uses the old list-style 'profiles'; left untouched."
+            $script:SomethingFailed = $true
+            continue
+        }
+        $profiles = Get-OrAddJsonObject -Parent $settings -Name 'profiles'
+        $defaults = Get-OrAddJsonObject -Parent $profiles -Name 'defaults'
+        $font = Get-OrAddJsonObject -Parent $defaults -Name 'font'
+        $font | Add-Member -NotePropertyName 'face' -NotePropertyValue $TerminalFontFace -Force
+        [IO.File]::WriteAllText($path, ($settings | ConvertTo-Json -Depth 20), $script:Utf8)
+
+        $check = ([IO.File]::ReadAllText($path)) | ConvertFrom-Json
+        if ($check.profiles.defaults.font.face -eq $TerminalFontFace) {
+            Write-Host "Verify: Windows Terminal default font is '$TerminalFontFace'." -ForegroundColor Green
+        } else {
+            Write-Warning "Verify: the font was not applied in $path."
+            $script:SomethingFailed = $true
+        }
+    }
+}
+
 function Invoke-Main {
     if (Test-Selected 'VSCode') {
         Install-VSCode
@@ -1052,6 +1142,9 @@ function Invoke-Main {
     }
     if (Test-Selected 'CondaTools') {
         Install-CondaTools
+    }
+    if (Test-Configured 'WindowsTerminal') {
+        Set-WindowsTerminalFont
     }
     # Add further machine-build steps here, one function per step, each safe to re-run.
 }
