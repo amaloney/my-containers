@@ -37,10 +37,11 @@
                 elevation or the Store). Installed to %LOCALAPPDATA%\Programs\PowerShell7 and added to your USER
                 PATH. It sits beside Windows PowerShell 5.1; it does not replace it.
     NerdFont    A Nerd Font (patched with the icons Eza, Starship, Yazi and Neovim use) from the ryanoasis/nerd-fonts
-                release, chosen with -NerdFontName (default CascadiaCode, family "CaskaydiaCove Nerd Font"; any
-                name from https://www.nerdfonts.com/font-downloads, e.g. JetBrainsMono). Installed for YOUR user
-                only: files go to %LOCALAPPDATA%\Microsoft\Windows\Fonts and are registered under HKCU (Windows
-                10 1809 or later). Select the font in your terminal and editor yourself (config step).
+                release (releases/download/<-NerdFontVersion>/<-NerdFontName>.zip).
+                Default SourceCodePro (family "SauceCodePro Nerd Font") at v3.5.1; pass -NerdFontVersion latest
+                for the newest release, or another name from https://www.nerdfonts.com/font-downloads. Installed for
+                YOUR user only: files go to %LOCALAPPDATA%\Microsoft\Windows\Fonts and are registered under HKCU
+                (Windows 10 1809 or later). Select the font in your terminal and editor yourself (config step).
     Git         Git for Windows, the official installer that git-scm.com links to (git-for-windows/git release),
                 installed for YOUR user only (/CURRENTUSER, RunAsInvoker, no UAC prompt) to
                 %LOCALAPPDATA%\Programs\Git. Its `cmd` folder goes on your USER PATH, and the user variable
@@ -78,7 +79,9 @@ param(
     [ValidatePattern('\A[A-Za-z0-9][A-Za-z0-9-]*\.[A-Za-z0-9][A-Za-z0-9-]*\z')]
     [string[]]$Extension = @('ms-python.python', 'charliermarsh.ruff', 'ms-toolsai.jupyter'),
     [ValidatePattern('\A[A-Za-z0-9]+\z')]
-    [string]$NerdFontName = 'CascadiaCode',
+    [string]$NerdFontName = 'SourceCodePro',
+    [ValidatePattern('\A(latest|v[0-9]+(\.[0-9]+)+)\z')]
+    [string]$NerdFontVersion = 'v3.5.1',
     [switch]$ForceSettings,
     [switch]$AllowUnverifiedDownloads,
     [switch]$Force
@@ -592,15 +595,16 @@ function Set-UserEnvironmentVariable {
 }
 
 function Get-LatestRelease {
-    param([string]$Repo)
+    param([string]$Repo, [string]$Tag)
     $headers = @{ 'User-Agent' = 'Install-VSCode.ps1'; Accept = 'application/vnd.github+json' }
     if ($env:GITHUB_TOKEN) {
         $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN"
     }
+    $which = if ($Tag) { "tags/$Tag" } else { 'latest' }
     try {
-        Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers $headers
+        Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/$which" -Headers $headers
     } catch {
-        throw "Could not read the latest release of $Repo (rate limited? set GITHUB_TOKEN): $($_.Exception.Message)"
+        throw "Could not read the $which release of $Repo (rate limited? set GITHUB_TOKEN): $($_.Exception.Message)"
     }
 }
 
@@ -806,7 +810,8 @@ function Install-NerdFont {
     $assetName = "$NerdFontName.zip"
     $fontDir = [IO.Path]::Combine($env:LOCALAPPDATA, 'Microsoft', 'Windows', 'Fonts')
     $regPath = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts'
-    $release = Get-LatestRelease -Repo 'ryanoasis/nerd-fonts'
+    $tag = if ($NerdFontVersion -eq 'latest') { '' } else { $NerdFontVersion }
+    $release = Get-LatestRelease -Repo 'ryanoasis/nerd-fonts' -Tag $tag
     $asset = $release.assets | Where-Object { $_.name -ieq $assetName } | Select-Object -First 1
     if (-not $asset) {
         throw "No $assetName in release $($release.tag_name) of ryanoasis/nerd-fonts. Check -NerdFontName."
@@ -835,11 +840,11 @@ function Install-NerdFont {
         }
         Expand-ZipSafely -ZipPath $zip -Destination $staging
 
-        # The proportional-glyph "NerdFont" family, four styles. The Mono and Propo variants are left out.
+        # Every weight of the proportional "NerdFont" family. The Mono and Propo variants are left out.
         $fonts = @(Get-ChildItem -LiteralPath $staging -Recurse -File |
-            Where-Object { $_.Name -match '(?i)NerdFont-(Regular|Bold|Italic|BoldItalic)\.(ttf|otf)\z' })
+            Where-Object { $_.Name -match '(?i)NerdFont-[A-Za-z]+\.(ttf|otf)\z' })
         if ($fonts.Count -eq 0) {
-            throw "No '*NerdFont-<style>.ttf' files in $($asset.name)."
+            throw "No '*NerdFont-<style>' font files in $($asset.name)."
         }
         $null = New-Item -ItemType Directory -Path $fontDir -Force
         if (-not (Test-Path -LiteralPath $regPath)) {
