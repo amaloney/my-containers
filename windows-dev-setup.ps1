@@ -30,6 +30,9 @@
     TreeSitter  tree-sitter CLI (`tree-sitter`) from the tree-sitter/tree-sitter release (a single gzipped exe).
                 Installed to %LOCALAPPDATA%\Programs\TreeSitter and added to your USER PATH. Compiling grammars
                 (which Neovim's nvim-treesitter does) also needs a C compiler, e.g. the BuildTools step.
+    Starship    Starship prompt (`starship`) from the starship/starship release zip. Installed to
+                %LOCALAPPDATA%\Programs\Starship and added to your USER PATH. It does nothing until your shell
+                profile runs `starship init`; that comes with the config step.
     Git         Git for Windows, the official installer that git-scm.com links to (git-for-windows/git release),
                 installed for YOUR user only (/CURRENTUSER, RunAsInvoker, no UAC prompt) to
                 %LOCALAPPDATA%\Programs\Git. Its `cmd` folder goes on your USER PATH, and the user variable
@@ -52,13 +55,15 @@
 .EXAMPLE
   .\Install-VSCode.ps1
   .\Install-VSCode.ps1 -Install VSCode,Settings,BuildTools
-  .\Install-VSCode.ps1 -Install Psmux,Ripgrep,Neovim,Yazi,Git,Eza,TreeSitter
+  .\Install-VSCode.ps1 -Install Psmux,Ripgrep,Neovim,Yazi,Git,Eza,TreeSitter,Starship
   .\Install-VSCode.ps1 -Install Settings -ForceSettings
   .\Install-VSCode.ps1 -Extension ms-vscode-remote.remote-ssh
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('VSCode', 'Settings', 'BuildTools', 'Psmux', 'Ripgrep', 'Neovim', 'Yazi', 'Git', 'Eza', 'TreeSitter')]
+    [ValidateSet(
+        'VSCode', 'Settings', 'BuildTools', 'Psmux', 'Ripgrep', 'Neovim', 'Yazi', 'Git', 'Eza', 'TreeSitter',
+        'Starship')]
     [string[]]$Install = @('VSCode', 'Settings'),
     [ValidateSet('Auto', 'x64', 'arm64')]
     [string]$Architecture = 'Auto',
@@ -153,6 +158,14 @@ $script:GitHubTools = [ordered]@{
         # The asset is one gzipped exe (not a zip); it is decompressed to tree-sitter.exe.
         Pattern = @{ x64 = '(?i)\Atree-sitter-windows-x64\.gz\z'; arm64 = '(?i)\Atree-sitter-windows-arm64\.gz\z' }
         Exe = 'tree-sitter.exe'
+    }
+    Starship = @{
+        Repo = 'starship/starship'
+        Pattern = @{
+            x64 = '(?i)\Astarship-x86_64-pc-windows-msvc\.zip\z'
+            arm64 = '(?i)\Astarship-aarch64-pc-windows-msvc\.zip\z'
+        }
+        Exe = 'starship.exe'
     }
 }
 
