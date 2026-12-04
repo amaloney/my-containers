@@ -22,6 +22,8 @@
                 Installed to %LOCALAPPDATA%\Programs\Ripgrep and added to your USER PATH.
     Neovim      Neovim (`nvim`) from the neovim/neovim release zip. Installed to
                 %LOCALAPPDATA%\Programs\Neovim and its bin folder is added to your USER PATH.
+    Yazi        Yazi terminal file manager (`yazi`, `ya`) from the sxyazi/yazi release zip. Installed to
+                %LOCALAPPDATA%\Programs\Yazi and added to your USER PATH. Theme and config come in a later step.
 
   Tools are added to this script ONE AT A TIME. Each GitHub tool is a row in $script:GitHubTools. Downloads from
   GitHub must match the SHA-256 that GitHub publishes for the release asset (or its .sha256 file); without
@@ -40,13 +42,13 @@
 .EXAMPLE
   .\Install-VSCode.ps1
   .\Install-VSCode.ps1 -Install VSCode,Settings,BuildTools
-  .\Install-VSCode.ps1 -Install Psmux,Ripgrep,Neovim
+  .\Install-VSCode.ps1 -Install Psmux,Ripgrep,Neovim,Yazi
   .\Install-VSCode.ps1 -Install Settings -ForceSettings
   .\Install-VSCode.ps1 -Extension ms-vscode-remote.remote-ssh
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('VSCode', 'Settings', 'BuildTools', 'Psmux', 'Ripgrep', 'Neovim')]
+    [ValidateSet('VSCode', 'Settings', 'BuildTools', 'Psmux', 'Ripgrep', 'Neovim', 'Yazi')]
     [string[]]$Install = @('VSCode', 'Settings'),
     [ValidateSet('Auto', 'x64', 'arm64')]
     [string]$Architecture = 'Auto',
@@ -118,6 +120,14 @@ $script:GitHubTools = [ordered]@{
         Repo = 'neovim/neovim'
         Pattern = @{ x64 = '(?i)\Anvim-win64\.zip\z'; arm64 = '(?i)\Anvim-win-arm64\.zip\z' }
         Exe = 'nvim.exe'
+    }
+    Yazi = @{
+        Repo = 'sxyazi/yazi'
+        Pattern = @{
+            x64 = '(?i)\Ayazi-x86_64-pc-windows-msvc\.zip\z'
+            arm64 = '(?i)\Ayazi-aarch64-pc-windows-msvc\.zip\z'
+        }
+        Exe = 'yazi.exe'
     }
 }
 
