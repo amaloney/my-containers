@@ -24,6 +24,11 @@
                 %LOCALAPPDATA%\Programs\Neovim and its bin folder is added to your USER PATH.
     Yazi        Yazi terminal file manager (`yazi`, `ya`) from the sxyazi/yazi release zip. Installed to
                 %LOCALAPPDATA%\Programs\Yazi and added to your USER PATH. Theme and config come in a later step.
+    Git         PortableGit from the git-for-windows/git release (a self-extracting archive: no installer, no
+                UAC). Installed to %LOCALAPPDATA%\Programs\Git. Its `cmd` folder (git.exe) goes on your USER
+                PATH, and the user variable YAZI_FILE_ONE is set to the bundled usr\bin\file.exe, which Yazi
+                uses to detect file types. PortableGit is used rather than MinGit because MinGit leaves out
+                the Unix tools (file.exe among them).
 
   Tools are added to this script ONE AT A TIME. Each GitHub tool is a row in $script:GitHubTools. Downloads from
   GitHub must match the SHA-256 that GitHub publishes for the release asset (or its .sha256 file); without
@@ -42,13 +47,13 @@
 .EXAMPLE
   .\Install-VSCode.ps1
   .\Install-VSCode.ps1 -Install VSCode,Settings,BuildTools
-  .\Install-VSCode.ps1 -Install Psmux,Ripgrep,Neovim,Yazi
+  .\Install-VSCode.ps1 -Install Psmux,Ripgrep,Neovim,Yazi,Git
   .\Install-VSCode.ps1 -Install Settings -ForceSettings
   .\Install-VSCode.ps1 -Extension ms-vscode-remote.remote-ssh
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('VSCode', 'Settings', 'BuildTools', 'Psmux', 'Ripgrep', 'Neovim', 'Yazi')]
+    [ValidateSet('VSCode', 'Settings', 'BuildTools', 'Psmux', 'Ripgrep', 'Neovim', 'Yazi', 'Git')]
     [string[]]$Install = @('VSCode', 'Settings'),
     [ValidateSet('Auto', 'x64', 'arm64')]
     [string]$Architecture = 'Auto',
@@ -495,6 +500,22 @@ function Add-UserPath {
     }
 }
 
+# Sets a USER environment variable (HKCU, no elevation) and the current process, then tells Explorer.
+function Set-UserEnvironmentVariable {
+    param([string]$Name, [string]$Value)
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    try {
+        if ([string]$key.GetValue($Name, '') -ne $Value) {
+            $key.SetValue($Name, $Value, [Microsoft.Win32.RegistryValueKind]::String)
+            Write-Host "Set user variable $Name=$Value" -ForegroundColor Gray
+            Send-EnvironmentChange
+        }
+    } finally {
+        $key.Dispose()
+    }
+    [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
+}
+
 function Get-LatestRelease {
     param([string]$Repo)
     $headers = @{ 'User-Agent' = 'Install-VSCode.ps1'; Accept = 'application/vnd.github+json' }
@@ -520,7 +541,9 @@ function Get-ExpectedSha256 {
     if (-not $sidecar) {
         # Some projects (Neovim) list "<sha256>  <file name>" lines in the release notes instead.
         $line = '(?m)\b([0-9a-fA-F]{64})[ \t]+\*?' + [regex]::Escape($Asset.name) + '[ \t]*\r?$'
-        if ([string]$Release.body -match $line) {
+        # Git for Windows uses a markdown table row instead: "| <file name> | <sha256> |".
+        $row = '(?m)\|[ \t]*' + [regex]::Escape($Asset.name) + '[ \t]*\|[ \t]*([0-9a-fA-F]{64})[ \t]*\|'
+        if ([string]$Release.body -match $line -or [string]$Release.body -match $row) {
             return $Matches[1].ToLowerInvariant()
         }
         return $null
@@ -611,6 +634,90 @@ function Install-GitHubTool {
     }
 }
 
+# Git for Windows as PortableGit: a self-extracting 7z archive that unpacks into a folder. Nothing is installed or
+# elevated. Unlike MinGit it ships usr\bin\file.exe, which Yazi needs (YAZI_FILE_ONE).
+function Install-Git {
+    $installDir = Join-Path $script:ToolsRoot 'Git'
+    $gitExe = Join-Path $installDir 'cmd\git.exe'
+    $fileExe = Join-Path $installDir 'usr\bin\file.exe'
+    if ((Test-Path -LiteralPath $gitExe) -and (Test-Path -LiteralPath $fileExe) -and -not $Force) {
+        Write-Host "Git is already installed ($installDir). Use -Force to reinstall." -ForegroundColor Yellow
+    } else {
+        $release = Get-LatestRelease -Repo 'git-for-windows/git'
+        $pattern = '\APortableGit-[0-9.]+-64-bit\.7z\.exe\z'
+        if ((Get-ArchKey) -eq 'arm64') {
+            $pattern = '\APortableGit-[0-9.]+-arm64\.7z\.exe\z'
+        }
+        $asset = $release.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1
+        if (-not $asset) {
+            throw "No PortableGit asset matching '$pattern' in release $($release.tag_name)."
+        }
+        $safeName = $asset.name -match '\A[A-Za-z0-9._+-]+\z'
+        $safeUrl = $asset.browser_download_url -match '\Ahttps://github\.com/'
+        if (-not ($safeName -and $safeUrl)) {
+            throw "Refusing unexpected release asset '$($asset.name)'."
+        }
+
+        Write-Step "Installing Git $($release.tag_name)"
+        $archive = Get-Download -Url $asset.browser_download_url -Name $asset.name -MinBytes 10MB
+        $staging = Join-Path $script:WorkDir 'extract-Git'
+        try {
+            # The archive is an executable, so the checksum is mandatory unless explicitly waived.
+            $expected = Get-ExpectedSha256 -Release $release -Asset $asset
+            if ($expected) {
+                $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($actual -ne $expected) {
+                    throw "SHA-256 mismatch for $($asset.name). The download was not run."
+                }
+                Write-Host 'SHA-256 verified.' -ForegroundColor Gray
+            } elseif ($AllowUnverifiedDownloads) {
+                Write-Warning "No published SHA-256 for $($asset.name); continuing (-AllowUnverifiedDownloads)."
+            } else {
+                throw "No published SHA-256 for $($asset.name). Pass -AllowUnverifiedDownloads to run it anyway."
+            }
+
+            if (Test-Path -LiteralPath $staging) {
+                Remove-Item -LiteralPath $staging -Recurse -Force
+            }
+            # 7-Zip SFX switches: -o<dir> output folder, -y answer yes. It runs as you, with no UAC prompt.
+            $extract = Invoke-Native -File $archive -Arguments @("-o$staging", '-y')
+            if (-not (Test-Path -LiteralPath (Join-Path $staging 'cmd\git.exe'))) {
+                throw "Extracting $($asset.name) failed (exit code $($extract.ExitCode)). $($extract.Output)"
+            }
+            if (Test-Path -LiteralPath $installDir) {
+                try {
+                    Remove-Item -LiteralPath $installDir -Recurse -Force
+                } catch {
+                    throw "Could not replace $installDir (is Git running?): $($_.Exception.Message)"
+                }
+            }
+            $null = New-Item -ItemType Directory -Path $installDir -Force
+            Copy-Item -Path (Join-Path $staging '*') -Destination $installDir -Recurse -Force
+        } finally {
+            Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $gitExe)) {
+        throw "Git was extracted but $gitExe is missing."
+    }
+    Add-UserPath -Directory (Split-Path -Parent $gitExe)
+    if (Test-Path -LiteralPath $fileExe) {
+        Set-UserEnvironmentVariable -Name 'YAZI_FILE_ONE' -Value $fileExe
+    } else {
+        Write-Warning "file.exe not found at $fileExe; YAZI_FILE_ONE was not set."
+        $script:SomethingFailed = $true
+    }
+    $version = Invoke-Native -File $gitExe -Arguments @('--version')
+    if ($version.ExitCode -eq 0 -and $version.Output) {
+        Write-Host "Git version: $(($version.Output -split "`r?`n")[0])" -ForegroundColor Green
+    } else {
+        Write-Warning "git.exe did not run: $($version.Output)"
+        $script:SomethingFailed = $true
+    }
+}
+
 function Invoke-Main {
     if (Test-Selected 'VSCode') {
         Install-VSCode
@@ -625,6 +732,9 @@ function Invoke-Main {
         if (Test-Selected $name) {
             Install-GitHubTool -Name $name
         }
+    }
+    if (Test-Selected 'Git') {
+        Install-Git
     }
     # Add further machine-build steps here, one function per step, each safe to re-run.
 }
