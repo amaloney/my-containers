@@ -36,6 +36,11 @@
     PowerShell7 PowerShell 7 (`pwsh`) from the PowerShell/PowerShell release zip (not the MSI/MSIX, which need
                 elevation or the Store). Installed to %LOCALAPPDATA%\Programs\PowerShell7 and added to your USER
                 PATH. It sits beside Windows PowerShell 5.1; it does not replace it.
+    NerdFont    A Nerd Font (patched with the icons Eza, Starship, Yazi and Neovim use) from the ryanoasis/nerd-fonts
+                release, chosen with -NerdFontName (default CascadiaCode, family "CaskaydiaCove Nerd Font"; any
+                name from https://www.nerdfonts.com/font-downloads, e.g. JetBrainsMono). Installed for YOUR user
+                only: files go to %LOCALAPPDATA%\Microsoft\Windows\Fonts and are registered under HKCU (Windows
+                10 1809 or later). Select the font in your terminal and editor yourself (config step).
     Git         Git for Windows, the official installer that git-scm.com links to (git-for-windows/git release),
                 installed for YOUR user only (/CURRENTUSER, RunAsInvoker, no UAC prompt) to
                 %LOCALAPPDATA%\Programs\Git. Its `cmd` folder goes on your USER PATH, and the user variable
@@ -58,7 +63,7 @@
 .EXAMPLE
   .\Install-VSCode.ps1
   .\Install-VSCode.ps1 -Install VSCode,Settings,BuildTools
-  .\Install-VSCode.ps1 -Install Psmux,Ripgrep,Neovim,Yazi,Git,Eza,TreeSitter,Starship,PowerShell7
+  .\Install-VSCode.ps1 -Install Psmux,Ripgrep,Neovim,Yazi,Git,Eza,TreeSitter,Starship,PowerShell7,NerdFont
   .\Install-VSCode.ps1 -Install Settings -ForceSettings
   .\Install-VSCode.ps1 -Extension ms-vscode-remote.remote-ssh
 #>
@@ -66,12 +71,14 @@
 param(
     [ValidateSet(
         'VSCode', 'Settings', 'BuildTools', 'Psmux', 'Ripgrep', 'Neovim', 'Yazi', 'Git', 'Eza', 'TreeSitter',
-        'Starship', 'PowerShell7')]
+        'Starship', 'PowerShell7', 'NerdFont')]
     [string[]]$Install = @('VSCode', 'Settings'),
     [ValidateSet('Auto', 'x64', 'arm64')]
     [string]$Architecture = 'Auto',
     [ValidatePattern('\A[A-Za-z0-9][A-Za-z0-9-]*\.[A-Za-z0-9][A-Za-z0-9-]*\z')]
     [string[]]$Extension = @('ms-python.python', 'charliermarsh.ruff', 'ms-toolsai.jupyter'),
+    [ValidatePattern('\A[A-Za-z0-9]+\z')]
+    [string]$NerdFontName = 'CascadiaCode',
     [switch]$ForceSettings,
     [switch]$AllowUnverifiedDownloads,
     [switch]$Force
@@ -504,6 +511,8 @@ $script:NativeMethods = @'
 public static extern IntPtr SendMessageTimeout(
     IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam,
     uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+[DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+public static extern int AddFontResourceW(string lpFileName);
 '@
 
 # Decompresses a single-file .gz (e.g. tree-sitter-windows-x64.gz) to $Destination, creating its folder.
@@ -602,26 +611,30 @@ function Get-ExpectedSha256 {
     if ($Asset.digest -match '\Asha256:([0-9a-fA-F]{64})\z') {
         return $Matches[1].ToLowerInvariant()
     }
-    $names = "$($Asset.name).sha256", "$($Asset.name).sha256sum"
-    $sidecar = $Release.assets | Where-Object { $_.name -in $names } | Select-Object -First 1
-    if (-not $sidecar) {
-        # Some projects (Neovim) list "<sha256>  <file name>" lines in the release notes instead.
-        $line = '(?m)\b([0-9a-fA-F]{64})[ \t]+\*?(?:\./\S*/)?' + [regex]::Escape($Asset.name) + '[ \t]*\r?$'
-        # Git for Windows uses a markdown table row instead: "| <file name> | <sha256> |".
-        $row = '(?m)\|[ \t]*' + [regex]::Escape($Asset.name) + '[ \t]*\|[ \t]*([0-9a-fA-F]{64})[ \t]*\|'
-        # PowerShell lists a bullet with the file name, then a bullet with its hash on the next line.
-        $next = '(?m)' + [regex]::Escape($Asset.name) + '[ \t]*\r?\n[ \t]*[-*\u2022]?[ \t]*([0-9a-fA-F]{64})\b'
-        foreach ($candidate in $line, $row, $next) {
-            if ([string]$Release.body -match $candidate) {
-                return $Matches[1].ToLowerInvariant()
-            }
+    # "<sha256>  <file name>" lines: Neovim in the release notes, Nerd Fonts in SHA-256.txt, eza with a ./path/ prefix.
+    $line = '(?m)\b([0-9a-fA-F]{64})[ \t]+\*?(?:\./\S*/)?' + [regex]::Escape($Asset.name) + '[ \t]*\r?$'
+    # Git for Windows uses a markdown table row instead: "| <file name> | <sha256> |".
+    $row = '(?m)\|[ \t]*' + [regex]::Escape($Asset.name) + '[ \t]*\|[ \t]*([0-9a-fA-F]{64})[ \t]*\|'
+    # PowerShell lists a bullet with the file name, then a bullet with its hash on the next line.
+    $next = '(?m)' + [regex]::Escape($Asset.name) + '[ \t]*\r?\n[ \t]*[-*•]?[ \t]*([0-9a-fA-F]{64})\b'
+
+    $ownNames = "$($Asset.name).sha256", "$($Asset.name).sha256sum"
+    $sidecars = @($Release.assets | Where-Object { $_.name -in ($ownNames + 'SHA-256.txt') })
+    foreach ($sidecar in $sidecars) {
+        $content = (Invoke-WebRequest -Uri $sidecar.browser_download_url -UseBasicParsing).Content
+        $text = if ($content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($content) } else { [string]$content }
+        if ($text -match $line) {
+            return $Matches[1].ToLowerInvariant()
         }
-        return $null
+        # A sidecar named after the asset holds just that file's hash.
+        if ($sidecar.name -in $ownNames -and $text -match '(?i)\b([0-9a-f]{64})\b') {
+            return $Matches[1].ToLowerInvariant()
+        }
     }
-    $content = (Invoke-WebRequest -Uri $sidecar.browser_download_url -UseBasicParsing).Content
-    $text = if ($content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($content) } else { [string]$content }
-    if ($text -match '(?i)\b([0-9a-f]{64})\b') {
-        return $Matches[1].ToLowerInvariant()
+    foreach ($candidate in $line, $row, $next) {
+        if ([string]$Release.body -match $candidate) {
+            return $Matches[1].ToLowerInvariant()
+        }
     }
     $null
 }
@@ -788,6 +801,77 @@ function Install-Git {
     }
 }
 
+# Per-user font install: copy to the user's fonts folder and register under HKCU (no elevation, Windows 10 1809+).
+function Install-NerdFont {
+    $assetName = "$NerdFontName.zip"
+    $fontDir = [IO.Path]::Combine($env:LOCALAPPDATA, 'Microsoft', 'Windows', 'Fonts')
+    $regPath = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts'
+    $release = Get-LatestRelease -Repo 'ryanoasis/nerd-fonts'
+    $asset = $release.assets | Where-Object { $_.name -ieq $assetName } | Select-Object -First 1
+    if (-not $asset) {
+        throw "No $assetName in release $($release.tag_name) of ryanoasis/nerd-fonts. Check -NerdFontName."
+    }
+    if ($asset.browser_download_url -notmatch '\Ahttps://github\.com/') {
+        throw "Refusing unexpected release asset URL '$($asset.browser_download_url)'."
+    }
+
+    Write-Step "Installing Nerd Font $NerdFontName $($release.tag_name)"
+    $zip = Get-Download -Url $asset.browser_download_url -Name $asset.name -MinBytes 1MB
+    $staging = Join-Path $script:WorkDir "extract-$NerdFontName"
+    try {
+        $expected = Get-ExpectedSha256 -Release $release -Asset $asset
+        if ($expected) {
+            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
+                throw "SHA-256 mismatch for $($asset.name). The download was not installed."
+            }
+            Write-Host 'SHA-256 verified.' -ForegroundColor Gray
+        } elseif ($AllowUnverifiedDownloads) {
+            Write-Warning "No published SHA-256 for $($asset.name); continuing (-AllowUnverifiedDownloads)."
+        } else {
+            throw "No published SHA-256 for $($asset.name). Pass -AllowUnverifiedDownloads to install it anyway."
+        }
+        if (Test-Path -LiteralPath $staging) {
+            Remove-Item -LiteralPath $staging -Recurse -Force
+        }
+        Expand-ZipSafely -ZipPath $zip -Destination $staging
+
+        # The proportional-glyph "NerdFont" family, four styles. The Mono and Propo variants are left out.
+        $fonts = @(Get-ChildItem -LiteralPath $staging -Recurse -File |
+            Where-Object { $_.Name -match '(?i)NerdFont-(Regular|Bold|Italic|BoldItalic)\.(ttf|otf)\z' })
+        if ($fonts.Count -eq 0) {
+            throw "No '*NerdFont-<style>.ttf' files in $($asset.name)."
+        }
+        $null = New-Item -ItemType Directory -Path $fontDir -Force
+        if (-not (Test-Path -LiteralPath $regPath)) {
+            $null = New-Item -Path $regPath -Force
+        }
+        if (-not ('PanelSetup.NativeMethods' -as [type])) {
+            Add-Type -Namespace PanelSetup -Name NativeMethods -MemberDefinition $script:NativeMethods
+        }
+        foreach ($font in $fonts) {
+            $target = Join-Path $fontDir $font.Name
+            try {
+                Copy-Item -LiteralPath $font.FullName -Destination $target -Force
+            } catch {
+                throw "Could not write $target (is the font in use? close apps using it): $($_.Exception.Message)"
+            }
+            $valueName = "$([IO.Path]::GetFileNameWithoutExtension($font.Name)) (TrueType)"
+            $null = New-ItemProperty -Path $regPath -Name $valueName -Value $target -PropertyType String -Force
+            $null = [PanelSetup.NativeMethods]::AddFontResourceW($target)
+            Write-Host "Installed font $($font.Name)" -ForegroundColor Gray
+        }
+        # Tell running programs a font was added (WM_FONTCHANGE).
+        $result = [UIntPtr]::Zero
+        $null = [PanelSetup.NativeMethods]::SendMessageTimeout(
+            [IntPtr]0xffff, 0x1d, [UIntPtr]::Zero, $null, 2, 5000, [ref]$result)
+    } finally {
+        Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host "Nerd Font $NerdFontName installed. Restart your terminal, then pick the font in its settings." `
+        -ForegroundColor Green
+}
+
 function Invoke-Main {
     if (Test-Selected 'VSCode') {
         Install-VSCode
@@ -805,6 +889,9 @@ function Invoke-Main {
     }
     if (Test-Selected 'Git') {
         Install-Git
+    }
+    if (Test-Selected 'NerdFont') {
+        Install-NerdFont
     }
     # Add further machine-build steps here, one function per step, each safe to re-run.
 }
