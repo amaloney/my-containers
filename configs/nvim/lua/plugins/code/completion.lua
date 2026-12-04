@@ -31,7 +31,7 @@ return {
             ["<Tab>"] = { "select_and_accept", "fallback" },
          },
          appearance = { nerd_font_variant = "mono" },
-         fuzzy = { sorts = { "exact", "score", "sort_text" }, implementation = "prefer_rust_with_warning" },
+         fuzzy = { sorts = { "exact", "score", "sort_text" }, implementation = "lua" },
          signature = { enabled = true, window = { border = "rounded" } },
          snippets = { preset = "mini_snippets" },
       },

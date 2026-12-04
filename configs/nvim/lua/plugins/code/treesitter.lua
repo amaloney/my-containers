@@ -31,7 +31,6 @@ return {
          indent = { enable = true },
          install = {
             "bash",
-            "batch",
             "bibtex",
             "css",
             "diff",
