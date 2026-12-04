@@ -24,11 +24,10 @@
                 %LOCALAPPDATA%\Programs\Neovim and its bin folder is added to your USER PATH.
     Yazi        Yazi terminal file manager (`yazi`, `ya`) from the sxyazi/yazi release zip. Installed to
                 %LOCALAPPDATA%\Programs\Yazi and added to your USER PATH. Theme and config come in a later step.
-    Git         PortableGit from the git-for-windows/git release (a self-extracting archive: no installer, no
-                UAC). Installed to %LOCALAPPDATA%\Programs\Git. Its `cmd` folder (git.exe) goes on your USER
-                PATH, and the user variable YAZI_FILE_ONE is set to the bundled usr\bin\file.exe, which Yazi
-                uses to detect file types. PortableGit is used rather than MinGit because MinGit leaves out
-                the Unix tools (file.exe among them).
+    Git         Git for Windows, the official installer that git-scm.com links to (git-for-windows/git release),
+                installed for YOUR user only (/CURRENTUSER, RunAsInvoker, no UAC prompt) to
+                %LOCALAPPDATA%\Programs\Git. Its `cmd` folder goes on your USER PATH, and the user variable
+                YAZI_FILE_ONE is set to the bundled usr\bin\file.exe, which Yazi uses to detect file types.
 
   Tools are added to this script ONE AT A TIME. Each GitHub tool is a row in $script:GitHubTools. Downloads from
   GitHub must match the SHA-256 that GitHub publishes for the release asset (or its .sha256 file); without
@@ -634,23 +633,23 @@ function Install-GitHubTool {
     }
 }
 
-# Git for Windows as PortableGit: a self-extracting 7z archive that unpacks into a folder. Nothing is installed or
-# elevated. Unlike MinGit it ships usr\bin\file.exe, which Yazi needs (YAZI_FILE_ONE).
+# Git for Windows: the official Inno Setup installer (the one git-scm.com links to), installed for the current user.
+# RunAsInvoker keeps it from asking for elevation. It also ships usr\bin\file.exe, which Yazi needs (YAZI_FILE_ONE).
 function Install-Git {
     $installDir = Join-Path $script:ToolsRoot 'Git'
     $gitExe = Join-Path $installDir 'cmd\git.exe'
     $fileExe = Join-Path $installDir 'usr\bin\file.exe'
-    if ((Test-Path -LiteralPath $gitExe) -and (Test-Path -LiteralPath $fileExe) -and -not $Force) {
+    if ((Test-Path -LiteralPath $gitExe) -and -not $Force) {
         Write-Host "Git is already installed ($installDir). Use -Force to reinstall." -ForegroundColor Yellow
     } else {
         $release = Get-LatestRelease -Repo 'git-for-windows/git'
-        $pattern = '\APortableGit-[0-9.]+-64-bit\.7z\.exe\z'
+        $pattern = '\AGit-[0-9.]+-64-bit\.exe\z'
         if ((Get-ArchKey) -eq 'arm64') {
-            $pattern = '\APortableGit-[0-9.]+-arm64\.7z\.exe\z'
+            $pattern = '\AGit-[0-9.]+-arm64\.exe\z'
         }
         $asset = $release.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1
         if (-not $asset) {
-            throw "No PortableGit asset matching '$pattern' in release $($release.tag_name)."
+            throw "No Git installer matching '$pattern' in release $($release.tag_name)."
         }
         $safeName = $asset.name -match '\A[A-Za-z0-9._+-]+\z'
         $safeUrl = $asset.browser_download_url -match '\Ahttps://github\.com/'
@@ -659,13 +658,12 @@ function Install-Git {
         }
 
         Write-Step "Installing Git $($release.tag_name)"
-        $archive = Get-Download -Url $asset.browser_download_url -Name $asset.name -MinBytes 10MB
-        $staging = Join-Path $script:WorkDir 'extract-Git'
+        $installer = Get-Download -Url $asset.browser_download_url -Name $asset.name -MinBytes 10MB
         try {
-            # The archive is an executable, so the checksum is mandatory unless explicitly waived.
+            # The installer is not Microsoft-signed, so the published SHA-256 is the check.
             $expected = Get-ExpectedSha256 -Release $release -Asset $asset
             if ($expected) {
-                $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+                $actual = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
                 if ($actual -ne $expected) {
                     throw "SHA-256 mismatch for $($asset.name). The download was not run."
                 }
@@ -676,31 +674,28 @@ function Install-Git {
                 throw "No published SHA-256 for $($asset.name). Pass -AllowUnverifiedDownloads to run it anyway."
             }
 
-            if (Test-Path -LiteralPath $staging) {
-                Remove-Item -LiteralPath $staging -Recurse -Force
+            Write-Step 'Installing Git (silent, current user)'
+            $log = Join-Path $script:WorkDir 'git-install.log'
+            $previousLayer = $env:__COMPAT_LAYER
+            $env:__COMPAT_LAYER = 'RunAsInvoker'
+            try {
+                $process = Start-Process -FilePath $installer -Wait -PassThru -ArgumentList @(
+                    '/VERYSILENT', '/NORESTART', '/NOCANCEL', '/SP-', '/SUPPRESSMSGBOXES', '/CURRENTUSER',
+                    "/DIR=`"$installDir`"", "/LOG=`"$log`"")
+            } finally {
+                $env:__COMPAT_LAYER = $previousLayer
             }
-            # 7-Zip SFX switches: -o<dir> output folder, -y answer yes. It runs as you, with no UAC prompt.
-            $extract = Invoke-Native -File $archive -Arguments @("-o$staging", '-y')
-            if (-not (Test-Path -LiteralPath (Join-Path $staging 'cmd\git.exe'))) {
-                throw "Extracting $($asset.name) failed (exit code $($extract.ExitCode)). $($extract.Output)"
+            if ($process.ExitCode -ne 0) {
+                throw "The Git installer exited with code $($process.ExitCode). See $log"
             }
-            if (Test-Path -LiteralPath $installDir) {
-                try {
-                    Remove-Item -LiteralPath $installDir -Recurse -Force
-                } catch {
-                    throw "Could not replace $installDir (is Git running?): $($_.Exception.Message)"
-                }
-            }
-            $null = New-Item -ItemType Directory -Path $installDir -Force
-            Copy-Item -Path (Join-Path $staging '*') -Destination $installDir -Recurse -Force
+            Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
         } finally {
-            Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
         }
     }
 
     if (-not (Test-Path -LiteralPath $gitExe)) {
-        throw "Git was extracted but $gitExe is missing."
+        throw "The installer finished but $gitExe is missing."
     }
     Add-UserPath -Directory (Split-Path -Parent $gitExe)
     if (Test-Path -LiteralPath $fileExe) {
