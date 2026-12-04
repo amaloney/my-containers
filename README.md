@@ -1,2 +1,7 @@
 # my-containers
-containers I find useful
+
+Containers I find useful.
+
+| Name                    | Description          |
+| ----------------------- | -------------------- |
+| Dockerfile.debian-conda | Debian Bookworm Slim |
