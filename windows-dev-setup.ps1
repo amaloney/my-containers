@@ -61,6 +61,61 @@
                      and the file's own content are kept; the original is backed up once as settings.json.bak.
                      Then reads the file back and reports whether the font is applied.
 
+    Yazi             Applies Yazi's config in %APPDATA%\yazi\config. If -ConfigSource <folder> has a `yazi`
+                     subfolder, its files (yazi.toml, theme.toml, keymap.toml, init.lua, package.toml, plugins and
+                     so on) are copied there as they are, with a one-time .bak of any file they replace. Without
+                     one, a default is written (gruvbox-dark flavor, hidden files shown) but only for files you
+                     do not already have. `ya pkg` then fetches the flavors/plugins named by package.toml (it
+                     needs Git). Finally every file is checked on disk.
+                     Keep personal dotfiles outside the public repo and pass their folder with -ConfigSource.
+
+    Eza              Copies `eza\theme.yml` (and any other files) from -ConfigSource into %APPDATA%\eza and sets
+                     the user variable EZA_CONFIG_DIR to that folder, so eza finds it on Windows. Needs
+                     -ConfigSource. Verifies the files on disk and the variable.
+
+    Starship         Adds a marked block to the PowerShell 7 and Windows PowerShell profiles that runs
+                     `starship init powershell` (only when starship is on PATH), and copies
+                     `starship\starship.toml` from -ConfigSource, if present, to %USERPROFILE%\.config\.
+                     Profiles are found through your real Documents folder (OneDrive-safe), backed up once as
+                     .bak, and the block is replaced, not duplicated, on re-runs. Then checks each profile and
+                     the execution policy.
+
+    Conda            Copies `conda\condarc` (or `conda\.condarc`) from -ConfigSource to %USERPROFILE%\.condarc
+                     (a replaced file is kept once as .condarc.bak), then asks conda itself to read it:
+                     `conda config --show-sources` and `--show solver`. A setting conda cannot load (for example
+                     `solver: rattler` without the conda-rattler-solver package) is reported. Needs Miniconda.
+                     `auto_accept_tos: true` in your condarc counts as YOU accepting Anaconda's terms.
+
+    Git              Applies `git\config` from -ConfigSource to your global git config (%USERPROFILE%\.gitconfig)
+                     key by key, so settings you already have are kept (the file is backed up once as .bak).
+                     Empty values are skipped. user.name and user.email come from -GitUserName / -GitUserEmail
+                     (keep them out of the public repo); without them the script only checks that git already
+                     has them and warns if not. Reads every key back with `git config --global --get`.
+
+    PowerShell       Copies `powershell\Microsoft.PowerShell_profile.ps1` from -ConfigSource over the PowerShell 7
+                     and Windows PowerShell profiles (found through your real Documents folder, backed up once as
+                     .bak). That profile starts Starship itself, so the Starship step then leaves its own block
+                     out, and any block it added earlier is removed by this copy. The profile calls conda.exe, so
+                     Miniconda's Scripts folder is added to your USER PATH when Miniconda is installed. Checks
+                     the files, PATH, pwsh and the execution policy.
+
+    Psmux            Copies `psmux\psmux.conf` to %USERPROFILE%\.psmux.conf, the first file psmux looks for
+                     (backed up once as .bak). Verifies the file; warns if the config's default shell (pwsh) or
+                     psmux is not on PATH.
+
+    Ruff             Copies `ruff\ruff.toml` to %APPDATA%\ruff\ruff.toml, ruff's user-level config on Windows.
+                     Ruff uses it only for files that have no project config (pyproject.toml / ruff.toml) above
+                     them. It does not merge into project configs unless a project config `extend`s it.
+
+    Neovim           Copies the whole `nvim` folder from -ConfigSource (it must hold init.lua) into
+                     %LOCALAPPDATA%\nvim, where Neovim looks on Windows. Replaced files get a one-time .bak, every
+                     file is hash-checked after the copy. Plugins are NOT installed by this script: the first
+                     `nvim` start bootstraps lazy.nvim, which needs git on PATH (and Mason needs node and python
+                     on PATH for some tools).
+
+  -ConfigSource is a folder holding one sub-folder per tool (yazi, eza, starship, conda, git, powershell, psmux,
+  ruff, nvim), e.g. your repo's `configs`.
+
   Tools are added to this script ONE AT A TIME. Each GitHub tool is a row in $script:GitHubTools. Downloads from
   GitHub must match the SHA-256 that GitHub publishes for the release asset (or its .sha256 file); without
   one the install is refused unless you pass -AllowUnverifiedDownloads. Set GITHUB_TOKEN if GitHub's anonymous
@@ -73,16 +128,18 @@
   Add further machine-build steps as functions, then call them from Invoke-Main.
 
   If your execution policy blocks the script:
-    powershell -ExecutionPolicy Bypass -File .\Install-VSCode.ps1
+    powershell -ExecutionPolicy Bypass -File .\windows-dev-setup.ps1
 
 .EXAMPLE
-  .\Install-VSCode.ps1
-  .\Install-VSCode.ps1 -Install VSCode,Settings,BuildTools
-  .\Install-VSCode.ps1 -Install Psmux,Ripgrep,Neovim,Yazi,Git,Eza,TreeSitter,Starship,PowerShell7,NerdFont
-  .\Install-VSCode.ps1 -Install Miniconda,CondaTools -AcceptCondaTos
-  .\Install-VSCode.ps1 -Install NerdFont -Configure WindowsTerminal
-  .\Install-VSCode.ps1 -Install Settings -ForceSettings
-  .\Install-VSCode.ps1 -Extension ms-vscode-remote.remote-ssh
+  .\windows-dev-setup.ps1
+  .\windows-dev-setup.ps1 -Install VSCode,Settings,BuildTools
+  .\windows-dev-setup.ps1 -Install Psmux,Ripgrep,Neovim,Yazi,Git,Eza,TreeSitter,Starship,PowerShell7,NerdFont
+  .\windows-dev-setup.ps1 -Install Miniconda,CondaTools -AcceptCondaTos
+  .\windows-dev-setup.ps1 -Install NerdFont -Configure WindowsTerminal
+  .\windows-dev-setup.ps1 -Configure Eza,Starship,Conda,Psmux,Ruff,PowerShell -ConfigSource C:\path\to\configs
+  .\windows-dev-setup.ps1 -Configure Git -ConfigSource C:\path\to\configs -GitUserName 'A B' -GitUserEmail a@b.c
+  .\windows-dev-setup.ps1 -Install Settings -ForceSettings
+  .\windows-dev-setup.ps1 -Extension ms-vscode-remote.remote-ssh
 #>
 [CmdletBinding()]
 param(
@@ -98,9 +155,12 @@ param(
     [string]$NerdFontName = 'SourceCodePro',
     [ValidatePattern('\A(latest|v[0-9]+(\.[0-9]+)+)\z')]
     [string]$NerdFontVersion = 'v3.5.1',
-    [ValidateSet('WindowsTerminal')]
+    [ValidateSet('WindowsTerminal', 'Yazi', 'Eza', 'Starship', 'Conda', 'Git', 'PowerShell', 'Psmux', 'Ruff', 'Neovim')]
     [string[]]$Configure = @(),
     [string]$TerminalFontFace = 'SauceCodePro Nerd Font Mono',
+    [string]$ConfigSource,
+    [string]$GitUserName,
+    [string]$GitUserEmail,
     [switch]$AcceptCondaTos,
     [switch]$ForceSettings,
     [switch]$AllowUnverifiedDownloads,
@@ -652,7 +712,7 @@ function Set-UserEnvironmentVariable {
 
 function Get-LatestRelease {
     param([string]$Repo, [string]$Tag)
-    $headers = @{ 'User-Agent' = 'Install-VSCode.ps1'; Accept = 'application/vnd.github+json' }
+    $headers = @{ 'User-Agent' = 'windows-dev-setup.ps1'; Accept = 'application/vnd.github+json' }
     if ($env:GITHUB_TOKEN) {
         $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN"
     }
@@ -1122,6 +1182,529 @@ function Set-WindowsTerminalFont {
     }
 }
 
+# Copies every file under $Source into $Destination (keeping sub-folders). A differing file that is replaced is saved
+# once as .bak. Returns the list of destination files that do not match their source afterwards.
+function Copy-ConfigTree {
+    param([string]$Source, [string]$Destination)
+    $root = (Resolve-Path -LiteralPath $Source).Path.TrimEnd('\')
+    $mismatched = @()
+    $files = Get-ChildItem -LiteralPath $root -Recurse -File |
+        Where-Object { $_.FullName -notmatch '\\\.git\\' }
+    foreach ($file in $files) {
+        $target = Join-Path $Destination $file.FullName.Substring($root.Length).TrimStart('\')
+        $null = New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force
+        $sourceHash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+        if ([IO.File]::Exists($target)) {
+            if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -eq $sourceHash) {
+                continue
+            }
+            if (-not [IO.File]::Exists("$target.bak")) {
+                Copy-Item -LiteralPath $target -Destination "$target.bak"
+            }
+        }
+        Copy-Item -LiteralPath $file.FullName -Destination $target -Force
+        Write-Host "  wrote $target" -ForegroundColor Gray
+        if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $sourceHash) {
+            $mismatched += $target
+        }
+    }
+    $mismatched
+}
+
+function Set-YaziConfig {
+    $configDir = [IO.Path]::Combine($env:APPDATA, 'yazi', 'config')
+    $null = New-Item -ItemType Directory -Path $configDir -Force
+    $own = $null
+    if ($ConfigSource) {
+        $own = Join-Path $ConfigSource 'yazi'
+        if (-not [IO.Directory]::Exists($own)) {
+            throw "-ConfigSource has no 'yazi' folder: $own"
+        }
+    }
+
+    Write-Step "Configuring Yazi in $configDir"
+    $problems = @()
+    if ($own) {
+        $problems += @(Copy-ConfigTree -Source $own -Destination $configDir)
+    } else {
+        # Yazi 25.5.28 renamed [manager] to [mgr]; the [flavor] table takes dark/light names.
+        $defaults = [ordered]@{
+            'yazi.toml' = "[mgr]`nshow_hidden = true`nsort_by = `"natural`"`nsort_sensitive = false`n" +
+                "sort_dir_first = true`n`n[preview]`nmax_width = 1000`nmax_height = 1000`n"
+            'theme.toml' = "[flavor]`ndark = `"gruvbox-dark`"`nlight = `"gruvbox-dark`"`n"
+        }
+        foreach ($name in $defaults.Keys) {
+            $target = Join-Path $configDir $name
+            if ([IO.File]::Exists($target)) {
+                Write-Host "  kept your existing $name" -ForegroundColor Yellow
+            } else {
+                [IO.File]::WriteAllText($target, $defaults[$name], $script:Utf8)
+                Write-Host "  wrote $target" -ForegroundColor Gray
+            }
+        }
+    }
+
+    # Fetch the flavors and plugins that package.toml lists, or the default flavor. ya runs git for this.
+    $ya = Get-ChildItem -LiteralPath (Join-Path $script:ToolsRoot 'Yazi') -Filter 'ya.exe' -Recurse -File `
+        -ErrorAction SilentlyContinue | Select-Object -First 1
+    $packageToml = Join-Path $configDir 'package.toml'
+    $flavor = Join-Path $configDir 'flavors\gruvbox-dark.yazi\flavor.toml'
+    $needFlavor = -not $own -and -not [IO.File]::Exists($flavor)
+    $hasPackages = [IO.File]::Exists($packageToml) -and
+        ([IO.File]::ReadAllText($packageToml) -match '(?m)^\s*use\s*=')
+    if ($needFlavor -or $hasPackages) {
+        $gitCmd = [IO.Path]::Combine($script:ToolsRoot, 'Git', 'cmd')
+        if ([IO.Directory]::Exists($gitCmd) -and ($env:Path -split ';') -notcontains $gitCmd) {
+            $env:Path = "$gitCmd;$env:Path"
+        }
+        if (-not $ya) {
+            Write-Warning 'ya.exe not found (run -Install Yazi); flavors and plugins were not fetched.'
+            $problems += 'ya.exe missing'
+        } else {
+            $arguments = @('pkg', 'install')
+            if ($needFlavor) {
+                $arguments = @('pkg', 'add', 'yazi-rs/flavors:gruvbox-dark')
+            }
+            $result = Invoke-Native -File $ya.FullName -Arguments $arguments
+            if ($result.ExitCode -ne 0) {
+                Write-Warning "ya $($arguments -join ' ') failed (exit code $($result.ExitCode)): $($result.Output)"
+                $problems += 'ya pkg failed'
+            }
+        }
+    }
+
+    foreach ($name in 'yazi.toml', 'theme.toml') {
+        if (-not [IO.File]::Exists((Join-Path $configDir $name))) {
+            Write-Host "Verify: $name is not in $configDir." -ForegroundColor Yellow
+        }
+    }
+    if (-not $own -and -not [IO.File]::Exists($flavor)) {
+        $problems += 'gruvbox-dark flavor missing'
+    }
+    # Whatever flavor theme.toml names must exist (your own copy under flavors\ or one that ya installed).
+    $themeToml = Join-Path $configDir 'theme.toml'
+    if ([IO.File]::Exists($themeToml)) {
+        $pattern = '(?m)^\s*(?:dark|light|use)\s*=\s*"([^"]+)"'
+        foreach ($match in [regex]::Matches([IO.File]::ReadAllText($themeToml), $pattern)) {
+            $named = Join-Path $configDir "flavors\$($match.Groups[1].Value).yazi\flavor.toml"
+            if (-not [IO.File]::Exists($named)) {
+                $problems += "flavor '$($match.Groups[1].Value)' named in theme.toml is not installed"
+            }
+        }
+    }
+    if ($problems.Count -gt 0) {
+        Write-Warning "Yazi config not fully applied: $($problems -join '; ')"
+        $script:SomethingFailed = $true
+    } else {
+        Write-Host "Verify: Yazi config applied from $(if ($own) { $own } else { 'the built-in default' })." `
+            -ForegroundColor Green
+    }
+}
+
+function Set-EzaConfig {
+    if (-not $ConfigSource) {
+        throw 'Configuring Eza needs -ConfigSource <folder that contains an eza folder with theme.yml>.'
+    }
+    $own = Join-Path $ConfigSource 'eza'
+    if (-not [IO.Directory]::Exists($own)) {
+        throw "-ConfigSource has no 'eza' folder: $own"
+    }
+    $configDir = [IO.Path]::Combine($env:APPDATA, 'eza')
+    Write-Step "Configuring eza in $configDir"
+    $problems = @(Copy-ConfigTree -Source $own -Destination $configDir)
+    # eza reads EZA_CONFIG_DIR first, so this is the one place it is certain to look on Windows.
+    Set-UserEnvironmentVariable -Name 'EZA_CONFIG_DIR' -Value $configDir
+    if (-not [IO.File]::Exists((Join-Path $configDir 'theme.yml'))) {
+        $problems += 'theme.yml missing'
+    }
+    if ([Environment]::GetEnvironmentVariable('EZA_CONFIG_DIR', 'User') -ne $configDir) {
+        $problems += 'EZA_CONFIG_DIR not set'
+    }
+    if ($problems.Count -gt 0) {
+        Write-Warning "eza config not fully applied: $($problems -join '; ')"
+        $script:SomethingFailed = $true
+    } else {
+        Write-Host "Verify: eza config applied from $own (EZA_CONFIG_DIR=$configDir)." -ForegroundColor Green
+    }
+}
+
+# Execution policy decides whether a profile loads at all. Checked, never changed.
+function Write-ExecutionPolicyCheck {
+    foreach ($scope in 'CurrentUser', 'LocalMachine') {
+        Write-Host "  execution policy ($scope): $(Get-ExecutionPolicy -Scope $scope)" -ForegroundColor Gray
+    }
+    $effective = Get-ExecutionPolicy
+    if ($effective -in 'Restricted', 'AllSigned') {
+        Write-Warning ("The effective execution policy is $effective, so your profile will not load. As your own " +
+            'user (no admin needed) you can run: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned. A ' +
+            'machine or group policy may still override it.')
+    }
+}
+
+function Get-ProfilePaths {
+    $documents = [Environment]::GetFolderPath('MyDocuments')
+    [ordered]@{
+        'PowerShell 7' = Join-Path $documents 'PowerShell\Microsoft.PowerShell_profile.ps1'
+        'Windows PowerShell' = Join-Path $documents 'WindowsPowerShell\Microsoft.PowerShell_profile.ps1'
+    }
+}
+
+function Set-StarshipConfig {
+    $begin = '# >>> windows-dev-setup: starship >>>'
+    $end = '# <<< windows-dev-setup: starship <<<'
+    $block = @($begin,
+        'if (Get-Command starship -ErrorAction SilentlyContinue) {',
+        '    Invoke-Expression (&starship init powershell)',
+        '}',
+        $end) -join "`r`n"
+    $profiles = Get-ProfilePaths
+    $problems = @()
+    $profileOwnsStarship = Test-Configured 'PowerShell'
+    if ($profileOwnsStarship) {
+        Write-Host '  -Configure PowerShell is also selected: your profile starts Starship, so no block is added.' `
+            -ForegroundColor Yellow
+    }
+    foreach ($name in $profiles.Keys) {
+        if ($profileOwnsStarship) {
+            break
+        }
+        $path = $profiles[$name]
+        Write-Step "Configuring Starship in the $name profile ($path)"
+        $null = New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force
+        $text = ''
+        if ([IO.File]::Exists($path)) {
+            $text = [IO.File]::ReadAllText($path)
+            if (-not [IO.File]::Exists("$path.bak")) {
+                Copy-Item -LiteralPath $path -Destination "$path.bak"
+            }
+        }
+        $pattern = '(?s)' + [regex]::Escape($begin) + '.*?' + [regex]::Escape($end)
+        if ($text -match $pattern) {
+            $text = [regex]::Replace($text, $pattern, { param($m) $block })
+        } else {
+            $separator = if ($text -and -not $text.EndsWith("`n")) { "`r`n" } else { '' }
+            $text = $text + $separator + $block + "`r`n"
+        }
+        [IO.File]::WriteAllText($path, $text, $script:Utf8)
+        if (([IO.File]::ReadAllText($path)).Contains('starship init powershell')) {
+            Write-Host "Verify: $name profile runs starship." -ForegroundColor Green
+        } else {
+            $problems += "$name profile not updated"
+        }
+    }
+
+    if ($ConfigSource) {
+        $own = Join-Path $ConfigSource 'starship'
+        if ([IO.File]::Exists((Join-Path $own 'starship.toml'))) {
+            $configDir = Join-Path $env:USERPROFILE '.config'
+            $problems += @(Copy-ConfigTree -Source $own -Destination $configDir)
+            if (-not [IO.File]::Exists((Join-Path $configDir 'starship.toml'))) {
+                $problems += 'starship.toml missing'
+            }
+        } else {
+            Write-Host "  no starship.toml in $own; Starship keeps its defaults." -ForegroundColor Yellow
+        }
+    }
+
+    Write-ExecutionPolicyCheck
+
+    if (-not (Get-Command starship -ErrorAction SilentlyContinue)) {
+        Write-Warning 'starship is not on PATH in this session (run -Install Starship, then open a new terminal).'
+    }
+    if ($problems.Count -gt 0) {
+        Write-Warning "Starship config not fully applied: $($problems -join '; ')"
+        $script:SomethingFailed = $true
+    }
+}
+
+function Set-CondaConfig {
+    if (-not $ConfigSource) {
+        throw 'Configuring conda needs -ConfigSource <folder that contains a conda folder with condarc>.'
+    }
+    $own = Join-Path $ConfigSource 'conda'
+    $source = @('condarc', '.condarc') | ForEach-Object { Join-Path $own $_ } |
+        Where-Object { [IO.File]::Exists($_) } | Select-Object -First 1
+    if (-not $source) {
+        throw "No condarc or .condarc in $own."
+    }
+    $condaExe = [IO.Path]::Combine($env:USERPROFILE, 'miniconda3', 'Scripts', 'conda.exe')
+    $target = Join-Path $env:USERPROFILE '.condarc'
+    Write-Step "Configuring conda: $source -> $target"
+    $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+    if ([IO.File]::Exists($target) -and (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $sourceHash) {
+        if (-not [IO.File]::Exists("$target.bak")) {
+            Copy-Item -LiteralPath $target -Destination "$target.bak"
+        }
+    }
+    Copy-Item -LiteralPath $source -Destination $target -Force
+    $problems = @()
+    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $sourceHash) {
+        $problems += '.condarc does not match the source'
+    }
+
+    # Ask conda itself, so a setting it cannot load shows up now and not at the next `conda install`.
+    if (-not (Test-Path -LiteralPath $condaExe)) {
+        Write-Warning "Miniconda is not installed at $condaExe, so the file was copied but not tested."
+    } else {
+        $previous = $env:PYTHONUTF8
+        $env:PYTHONUTF8 = '1'
+        try {
+            $sources = Invoke-Native -File $condaExe -Arguments @('config', '--show-sources')
+            $solver = Invoke-Native -File $condaExe -Arguments @('config', '--show', 'solver')
+        } finally {
+            $env:PYTHONUTF8 = $previous
+        }
+        if ($sources.ExitCode -ne 0 -or $solver.ExitCode -ne 0) {
+            Write-Warning "conda could not read the config: $($sources.Output) $($solver.Output)"
+            $problems += 'conda rejected the config'
+        } else {
+            Write-Host "  $($solver.Output)" -ForegroundColor Gray
+            if ($sources.Output -notmatch [regex]::Escape('.condarc')) {
+                $problems += 'conda does not list .condarc as a source'
+            }
+            $needed = @()
+            if ($solver.Output -match 'rattler') {
+                $needed += 'conda-rattler-solver'
+            }
+            if ([IO.File]::ReadAllText($source) -match 'anaconda-auth') {
+                $needed += 'anaconda-auth'
+            }
+            foreach ($package in $needed) {
+                $listed = Invoke-Native -File $condaExe -Arguments @('list', '--name', 'base', "^$package`$")
+                if ($listed.Output -notmatch "(?m)^$([regex]::Escape($package))\s") {
+                    Write-Warning ("Your condarc needs $package but it is not installed in base. Install it " +
+                        "first: conda install --name base $package")
+                    $problems += "$package missing"
+                }
+            }
+        }
+    }
+    if ($problems.Count -gt 0) {
+        Write-Warning "conda config not fully applied: $($problems -join '; ')"
+        $script:SomethingFailed = $true
+    } else {
+        Write-Host "Verify: conda reads $target." -ForegroundColor Green
+    }
+}
+
+# Copies one file to one place, keeping a one-time .bak of what it replaces. Returns problems (empty = verified).
+function Copy-ConfigFile {
+    param([string]$Source, [string]$Target)
+    $null = New-Item -ItemType Directory -Path (Split-Path -Parent $Target) -Force
+    $sourceHash = (Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash
+    if ([IO.File]::Exists($Target)) {
+        if ((Get-FileHash -LiteralPath $Target -Algorithm SHA256).Hash -eq $sourceHash) {
+            Write-Host "  $Target is already up to date." -ForegroundColor Gray
+            return @()
+        }
+        if (-not [IO.File]::Exists("$Target.bak")) {
+            Copy-Item -LiteralPath $Target -Destination "$Target.bak"
+        }
+    }
+    Copy-Item -LiteralPath $Source -Destination $Target -Force
+    Write-Host "  wrote $Target" -ForegroundColor Gray
+    if ((Get-FileHash -LiteralPath $Target -Algorithm SHA256).Hash -ne $sourceHash) {
+        return @("$Target does not match the source")
+    }
+    @()
+}
+
+function Get-ConfigSourceFile {
+    param([string]$Folder, [string[]]$Names, [string]$Tool)
+    if (-not $ConfigSource) {
+        throw "Configuring $Tool needs -ConfigSource <folder that contains a $Folder folder>."
+    }
+    $own = Join-Path $ConfigSource $Folder
+    $found = $Names | ForEach-Object { Join-Path $own $_ } | Where-Object { [IO.File]::Exists($_) } |
+        Select-Object -First 1
+    if (-not $found) {
+        throw "No $($Names -join ' or ') in $own."
+    }
+    $found
+}
+
+function Complete-ConfigStep {
+    param([string]$Label, [string[]]$Problems, [string]$Ok)
+    if ($Problems.Count -gt 0) {
+        Write-Warning "$Label config not fully applied: $($Problems -join '; ')"
+        $script:SomethingFailed = $true
+    } else {
+        Write-Host "Verify: $Ok" -ForegroundColor Green
+    }
+}
+
+function Find-GitExe {
+    $command = Get-Command git.exe -ErrorAction SilentlyContinue
+    if ($command) {
+        return $command.Source
+    }
+    $own = [IO.Path]::Combine($env:LOCALAPPDATA, 'Programs', 'Git', 'cmd', 'git.exe')
+    if ([IO.File]::Exists($own)) {
+        return $own
+    }
+}
+
+function Set-GitConfig {
+    $source = Get-ConfigSourceFile -Folder 'git' -Names @('config', '.gitconfig') -Tool 'git'
+    $gitExe = Find-GitExe
+    if (-not $gitExe) {
+        throw 'git.exe was not found. Run -Install Git first (and open a new terminal if it was just installed).'
+    }
+    $target = Join-Path $env:USERPROFILE '.gitconfig'
+    Write-Step "Configuring git: keys from $source -> $target"
+    if ([IO.File]::Exists($target) -and -not [IO.File]::Exists("$target.bak")) {
+        Copy-Item -LiteralPath $target -Destination "$target.bak"
+    }
+    $listing = Invoke-Native -File $gitExe -Arguments @('config', '--file', $source, '--list')
+    if ($listing.ExitCode -ne 0) {
+        throw "git could not read $source : $($listing.Output)"
+    }
+    $wanted = [ordered]@{}
+    foreach ($line in ($listing.Output -split "`r?`n")) {
+        if ($line -match '\A([^=]+)=(.*)\z') {
+            $wanted[$Matches[1]] = $Matches[2]
+        }
+    }
+    # Identity is personal: it comes from the parameters, not the (public) repo.
+    if ($GitUserName) {
+        $wanted['user.name'] = $GitUserName
+    }
+    if ($GitUserEmail) {
+        $wanted['user.email'] = $GitUserEmail
+    }
+    $problems = @()
+    $missing = @()
+    foreach ($key in $wanted.Keys) {
+        $value = $wanted[$key]
+        if ([string]::IsNullOrWhiteSpace($value)) {
+            $current = Invoke-Native -File $gitExe -Arguments @('config', '--global', '--get', $key)
+            if ($current.ExitCode -ne 0 -or -not $current.Output.Trim()) {
+                $missing += $key
+            } else {
+                Write-Host "  $key is empty in the source; keeping your existing value." -ForegroundColor Gray
+            }
+            continue
+        }
+        $set = Invoke-Native -File $gitExe -Arguments @('config', '--global', $key, $value)
+        if ($set.ExitCode -ne 0) {
+            $problems += "could not set $key"
+            continue
+        }
+        $back = Invoke-Native -File $gitExe -Arguments @('config', '--global', '--get', $key)
+        if ($back.ExitCode -ne 0 -or $back.Output.Trim() -ne $value) {
+            $problems += "$key did not read back as set"
+        } else {
+            Write-Host "  $key = $value" -ForegroundColor Gray
+        }
+    }
+    if ($missing.Count -gt 0) {
+        Write-Warning ("git has no value for: $($missing -join ', '). Commits will fail until they are set. Re-run " +
+            "with -GitUserName and -GitUserEmail, or run: git config --global user.name 'Your Name'")
+        $problems += "missing $($missing -join ', ')"
+    }
+    Complete-ConfigStep -Label 'git' -Problems $problems -Ok "git global config applied ($target)."
+}
+
+function Set-PowerShellProfile {
+    $source = Get-ConfigSourceFile -Folder 'powershell' -Names @('Microsoft.PowerShell_profile.ps1') `
+        -Tool 'PowerShell'
+    $problems = @()
+    $profiles = Get-ProfilePaths
+    foreach ($name in $profiles.Keys) {
+        Write-Step "Applying the $name profile ($($profiles[$name]))"
+        $problems += @(Copy-ConfigFile -Source $source -Target $profiles[$name])
+    }
+
+    # The profile runs `conda.exe shell.powershell hook`, and Miniconda was installed without touching PATH.
+    $scripts = [IO.Path]::Combine($env:USERPROFILE, 'miniconda3', 'Scripts')
+    if ([IO.File]::Exists((Join-Path $scripts 'conda.exe'))) {
+        Add-UserPath -Directory $scripts
+        $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+        if (($userPath -split ';' | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') }) `
+                -notcontains $scripts) {
+            $problems += 'Miniconda Scripts folder not on the user PATH'
+        }
+    } else {
+        Write-Host '  Miniconda is not installed, so the profile will skip its conda hook.' -ForegroundColor Yellow
+    }
+    foreach ($tool in 'starship', 'eza', 'nvim') {
+        if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+            Write-Host "  note: $tool is not on PATH in this session; the profile skips or lacks it until it is." `
+                -ForegroundColor Yellow
+        }
+    }
+    Write-ExecutionPolicyCheck
+    Complete-ConfigStep -Label 'PowerShell profile' -Problems $problems `
+        -Ok 'both PowerShell profiles match the source. Open a new terminal to load them.'
+}
+
+function Set-PsmuxConfig {
+    $source = Get-ConfigSourceFile -Folder 'psmux' -Names @('psmux.conf', '.psmux.conf') -Tool 'psmux'
+    $target = Join-Path $env:USERPROFILE '.psmux.conf'
+    Write-Step "Configuring psmux: $source -> $target"
+    $problems = @(Copy-ConfigFile -Source $source -Target $target)
+    if (-not (Get-Command pwsh -ErrorAction SilentlyContinue)) {
+        $own = [IO.Path]::Combine($env:LOCALAPPDATA, 'Programs', 'PowerShell7', 'pwsh.exe')
+        if (-not [IO.File]::Exists($own)) {
+            Write-Warning 'The psmux config sets default-shell pwsh, but pwsh was not found. Run -Install PowerShell7.'
+            $problems += 'pwsh not found'
+        }
+    }
+    if (-not (Get-Command psmux -ErrorAction SilentlyContinue)) {
+        Write-Host '  note: psmux is not on PATH in this session (run -Install Psmux, then open a new terminal).' `
+            -ForegroundColor Yellow
+    }
+    Complete-ConfigStep -Label 'psmux' -Problems $problems -Ok "psmux reads $target (first file it looks for)."
+}
+
+function Set-RuffConfig {
+    $source = Get-ConfigSourceFile -Folder 'ruff' -Names @('ruff.toml', '.ruff.toml') -Tool 'ruff'
+    $target = [IO.Path]::Combine($env:APPDATA, 'ruff', 'ruff.toml')
+    Write-Step "Configuring ruff: $source -> $target"
+    $problems = @(Copy-ConfigFile -Source $source -Target $target)
+    if (-not (Get-Command ruff -ErrorAction SilentlyContinue)) {
+        Write-Host ('  note: no ruff.exe on PATH. The VS Code Ruff extension bundles its own and reads this ' +
+            'file too; for the command line, conda install ruff.') -ForegroundColor Yellow
+    }
+    Complete-ConfigStep -Label 'ruff' -Problems $problems `
+        -Ok "ruff user config at $target (used where a project has no ruff config)."
+}
+
+function Set-NeovimConfig {
+    if (-not $ConfigSource) {
+        throw 'Configuring Neovim needs -ConfigSource <folder that contains an nvim folder with init.lua>.'
+    }
+    $own = Join-Path $ConfigSource 'nvim'
+    if (-not [IO.File]::Exists((Join-Path $own 'init.lua'))) {
+        throw "No init.lua in $own."
+    }
+    $target = [IO.Path]::Combine($env:LOCALAPPDATA, 'nvim')
+    Write-Step "Configuring Neovim in $target"
+    $problems = @(Copy-ConfigTree -Source $own -Destination $target)
+    foreach ($relative in 'init.lua', 'lua\config\lazy.lua') {
+        if ([IO.File]::Exists((Join-Path $own $relative)) -and
+                -not [IO.File]::Exists((Join-Path $target $relative))) {
+            $problems += "$relative missing"
+        }
+    }
+    $count = @(Get-ChildItem -LiteralPath $own -Recurse -File).Count
+    $present = @(Get-ChildItem -LiteralPath $target -Recurse -File |
+        Where-Object { $_.FullName -notmatch '\.bak\z' }).Count
+    if ($present -lt $count) {
+        $problems += "only $present of $count files are in $target"
+    }
+    if (-not (Find-GitExe)) {
+        Write-Warning 'git was not found: lazy.nvim cannot install plugins on first start. Run -Install Git.'
+    }
+    foreach ($tool in 'nvim', 'node', 'python') {
+        if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+            Write-Host "  note: $tool is not on PATH in this session." -ForegroundColor Yellow
+        }
+    }
+    Complete-ConfigStep -Label 'Neovim' -Problems $problems `
+        -Ok "$count config files are in $target. Start nvim once to install plugins."
+}
+
 function Invoke-Main {
     if (Test-Selected 'VSCode') {
         Install-VSCode
@@ -1152,6 +1735,33 @@ function Invoke-Main {
     }
     if (Test-Configured 'WindowsTerminal') {
         Set-WindowsTerminalFont
+    }
+    if (Test-Configured 'Yazi') {
+        Set-YaziConfig
+    }
+    if (Test-Configured 'Eza') {
+        Set-EzaConfig
+    }
+    if (Test-Configured 'Starship') {
+        Set-StarshipConfig
+    }
+    if (Test-Configured 'Conda') {
+        Set-CondaConfig
+    }
+    if (Test-Configured 'Git') {
+        Set-GitConfig
+    }
+    if (Test-Configured 'Psmux') {
+        Set-PsmuxConfig
+    }
+    if (Test-Configured 'Ruff') {
+        Set-RuffConfig
+    }
+    if (Test-Configured 'PowerShell') {
+        Set-PowerShellProfile
+    }
+    if (Test-Configured 'Neovim') {
+        Set-NeovimConfig
     }
     # Add further machine-build steps here, one function per step, each safe to re-run.
 }

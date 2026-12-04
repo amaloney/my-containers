@@ -1,0 +1,41 @@
+# Channel Configuration
+channels:
+  - defaults
+  - https://repo.anaconda.cloud/repo/main-x
+channel_settings:
+  - channel: https://repo.anaconda.cloud/*
+    auth: anaconda-auth
+default_channels:
+  - https://repo.anaconda.cloud/repo/main
+  - https://repo.anaconda.cloud/repo/msys2
+add_anaconda_token: true
+
+# Solver Configuration
+solver: rattler
+auto_update_conda: false
+
+# Conda-build Configuration
+anaconda_upload: false
+
+# Output, Prompt, and Flow Control Configuration
+always_yes: true
+auto_activate: false
+changeps1: false
+notify_outdated_conda: false
+report_errors: true
+show_channel_urls: true
+
+# Plugin Configuration
+plugins:
+  anaconda_channel_guide: true
+  anaconda_telemetry: true
+  auto_accept_tos: true
+  conda_pypi_pip_warning: false
+  self_permanent_packages: []
+
+# Telemetry
+anaconda_anon_usage: true
+anaconda_heartbeat: true
+
+# CLI
+update_modifier: freeze_installed

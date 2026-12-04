@@ -1,0 +1,12 @@
+{
+  "Python main guard": {
+    "prefix": "main",
+    "body": ["if __name__ == \"__main__\":", "    ${1:main()}"],
+    "desc": "Python entry point guard"
+  },
+  "Today's date": {
+    "prefix": "date",
+    "body": ["${CURRENT_YEAR}-${CURRENT_MONTH}-${CURRENT_DATE}"],
+    "desc": "ISO date"
+  }
+}
