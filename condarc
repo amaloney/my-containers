@@ -1,0 +1,42 @@
+# vim: set filetype=yaml:
+
+# Channel configuration
+channels:
+  - defaults
+default_channels:
+  - https://repo.anaconda.com/pkgs/main
+
+# Solver configuration
+solver: rattler
+auto_update_conda: false
+channel_priority: strict
+
+# conda-build configuration
+anaconda_upload: false
+
+# Output, prompt and flow control configuration
+always_yes: true
+auto_activate: true
+change_ps1: false
+notify_outdated_conda: false
+report_errors: true
+show_channel_urls: true
+number_channel_notices: 0
+
+# Plugin configuration
+plugins:
+  anaconda_channel_guide: true
+  anaconda_telemetry: true
+  auto_accept_tos: true
+  conda_pypi_pip_warning: false
+  self_permanent_packages: []
+
+# Telemetry configuration
+anaconda_anon_usage: true
+anaconda_heartbeat: true
+
+# CLI configuration
+update_modifier: freeze_installed
+
+# Other configuration
+protect_frozen_env: true

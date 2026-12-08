@@ -1,0 +1,54 @@
+# syntax=docker/dockerfile:1
+# vim: set filetype=dockerfile:
+
+ARG MINICONDA_VERSION=py314_26.9.4-1
+ARG MINICONDA_SHA256=76cf791877078e74410f64e5c2ef7da4e217fd7a433c2c3674c9d9695225c3bb
+
+# Download and verify the miniconda installer
+FROM scratch AS installer
+ARG MINICONDA_VERSION
+ARG MINICONDA_SHA256
+ADD --checksum=sha256:${MINICONDA_SHA256} --chmod=0644 \
+    https://repo.anaconda.com/miniconda/Miniconda3-${MINICONDA_VERSION}-Linux-x86_64.sh \
+    /installer.sh
+
+FROM debian:bookworm-slim
+
+# Keep apt downloads in the cache mount
+ARG DEBIAN_FRONTEND=noninteractive
+RUN rm -f /etc/apt/apt.conf.d/docker-clean \
+    && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update \
+    && apt-get upgrade --yes \
+    && apt-get install --yes --no-install-recommends binutils ca-certificates
+
+# Create the user and a user-owned $PREFIX
+ARG USERNAME=leaf
+ARG UID=1000
+ARG GID=1000
+ARG PREFIX=/opt/miniconda3
+RUN groupadd --gid $GID $USERNAME \
+    && useradd --uid $UID --gid $GID --create-home --shell /bin/bash $USERNAME \
+    && mkdir -p $PREFIX \
+    && chown $UID:$GID $PREFIX
+
+# Switch to being the user
+USER $USERNAME
+WORKDIR /home/$USERNAME
+
+# Install Miniconda from the verified installer stage
+RUN --mount=type=bind,from=installer,source=/installer.sh,target=/tmp/installer.sh bash /tmp/installer.sh -bfp $PREFIX \
+    && $PREFIX/bin/conda clean --all --yes
+
+ENV CONDA_PLUGINS_AUTO_ACCEPT_TOS=true
+ENV PATH=${PREFIX}/bin:${PATH}
+COPY --link --chown=${UID}:${GID} condarc /home/${USERNAME}/.condarc
+
+# Initialize conda for bash and update base, reusing the package cache
+RUN mkdir -p /home/${USERNAME}/.cache
+RUN --mount=type=cache,target=/home/${USERNAME}/.cache/conda-pkgs,uid=${UID},gid=${GID} \
+    export CONDA_PKGS_DIRS=/home/${USERNAME}/.cache/conda-pkgs \
+    && conda init bash \
+    && conda update --name base --all --yes --channel main
