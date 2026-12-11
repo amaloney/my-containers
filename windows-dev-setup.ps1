@@ -63,6 +63,15 @@
                 this SDK first in every PowerShell session and the programs it starts (configs\powershell's
                 profile carries the same block). cmd.exe and apps started from Explorer still see the machine one.
                 Ends by building a throwaway console project with the `dotnet` PATH resolves.
+    NetFxRefs   .NET Framework reference assemblies (what the Developer Pack provides for building) from Microsoft's
+                Microsoft.NETFramework.ReferenceAssemblies.net<ver> NuGet package, so no installer and no
+                elevation. -NetFxVersion picks the versions (462, 472, 48, 481; default 462). Each goes to
+                %LOCALAPPDATA%\Microsoft\NetFxRefAssemblies\.NETFramework\v4.x after the SHA-512 nuget.org publishes
+                and mscorlib.dll's Microsoft signature are checked. Build with
+                -p:TargetFrameworkRootPath=<that NetFxRefAssemblies folder>, or pass -SetNetFxRootPath to set it as
+                a user variable for every build (then Framework versions NOT installed here stop resolving).
+                Ends by building a throwaway net4.x console project with the per-user dotnet, if installed. The
+                .NET Framework runtime itself is not installed: Windows already ships 4.8.
 
   Configuration (-Configure, default none; add names one at a time as each tool is confirmed):
     WindowsTerminal  Sets profiles.defaults.font.face in Windows Terminal's settings.json to -TerminalFontFace
@@ -149,6 +158,7 @@
   .\windows-dev-setup.ps1 -Install Psmux,Ripgrep,Neovim,Yazi,Git,Eza,TreeSitter,Starship,PowerShell7,NerdFont
   .\windows-dev-setup.ps1 -Install Miniconda,CondaTools -AcceptCondaTos
   .\windows-dev-setup.ps1 -Install DotNet
+  .\windows-dev-setup.ps1 -Install DotNet,NetFxRefs -NetFxVersion 462,48 -SetNetFxRootPath
   .\windows-dev-setup.ps1 -Install NerdFont -Configure WindowsTerminal
   .\windows-dev-setup.ps1 -Configure Eza,Starship,Conda,Psmux,Ruff,PowerShell -ConfigSource C:\path\to\configs
   .\windows-dev-setup.ps1 -Configure All -ConfigSource C:\path\to\configs `
@@ -161,10 +171,13 @@
 param(
     [ValidateSet(
         'VSCode', 'Settings', 'BuildTools', 'Psmux', 'Ripgrep', 'Neovim', 'Yazi', 'Git', 'Eza', 'TreeSitter',
-        'Starship', 'PowerShell7', 'NerdFont', 'Miniconda', 'CondaTools', 'DotNet')]
+        'Starship', 'PowerShell7', 'NerdFont', 'Miniconda', 'CondaTools', 'DotNet', 'NetFxRefs')]
     [string[]]$Install = @('VSCode', 'Settings'),
     [ValidatePattern('\A[0-9]+\.[0-9]+\z')]
     [string]$DotNetChannel = '10.0',
+    [ValidateSet('462', '472', '48', '481')]
+    [string[]]$NetFxVersion = @('462'),
+    [switch]$SetNetFxRootPath,
     [ValidateSet('Auto', 'x64', 'arm64')]
     [string]$Architecture = 'Auto',
     [ValidatePattern('\A[A-Za-z0-9][A-Za-z0-9-]*\.[A-Za-z0-9][A-Za-z0-9-]*\z')]
@@ -266,6 +279,11 @@ $script:DotNetProfileLines = @(
     '    $env:Path = (@($userDotNet) + @($env:Path -split '';'' |',
     '            Where-Object { $_ -and $_.TrimEnd(''\'') -ine $userDotNet })) -join '';''',
     '}')
+
+# -Install NetFxRefs: one shared root, so a single TargetFrameworkRootPath covers every installed version.
+$script:NetFxRefsRoot = [IO.Path]::Combine($env:LOCALAPPDATA, 'Microsoft', 'NetFxRefAssemblies')
+$script:NetFxRefsPackageVersion = '1.0.3'
+$script:NetFxFolders = @{ '462' = 'v4.6.2'; '472' = 'v4.7.2'; '48' = 'v4.8'; '481' = 'v4.8.1' }
 $script:GitHubTools = [ordered]@{
     Psmux = @{
         Repo = 'marlocarlo/psmux'
@@ -1295,6 +1313,119 @@ function Test-DotNetBuild {
     }
 }
 
+# The SHA-512 (hex) nuget.org's catalog records for a package's .nupkg.
+function Get-NuGetPackageSha512 {
+    param([string]$LowerId, [string]$Version)
+    $leafUrl = "https://api.nuget.org/v3/registration5-gz-semver2/$LowerId/$Version.json"
+    $leaf = Invoke-RestMethod -Uri $leafUrl -UseBasicParsing -TimeoutSec 120
+    $catalogUrl = [string]$leaf.catalogEntry
+    if ($catalogUrl -notmatch '\Ahttps://api\.nuget\.org/v3/catalog0/') {
+        throw "Unexpected catalog URL '$catalogUrl' for $LowerId $Version."
+    }
+    $entry = Invoke-RestMethod -Uri $catalogUrl -UseBasicParsing -TimeoutSec 120
+    if ($entry.packageHashAlgorithm -ne 'SHA512' -or -not $entry.packageHash) {
+        throw "nuget.org has no SHA-512 for $LowerId $Version; it was not downloaded."
+    }
+    ([Convert]::FromBase64String([string]$entry.packageHash) | ForEach-Object { $_.ToString('x2') }) -join ''
+}
+
+# .NET Framework reference assemblies from Microsoft's NuGet packages: the build half of the Developer Pack, which
+# itself needs elevation because it installs into Program Files.
+function Install-NetFxRefs {
+    $packageVersion = $script:NetFxRefsPackageVersion
+    foreach ($netFxVersion in $NetFxVersion) {
+        $folder = $script:NetFxFolders[$netFxVersion]
+        $target = [IO.Path]::Combine($script:NetFxRefsRoot, '.NETFramework', $folder)
+        if ([IO.File]::Exists((Join-Path $target 'mscorlib.dll')) -and -not $Force) {
+            Write-Host ".NET Framework $folder reference assemblies already installed ($target). Use -Force to " `
+                'reinstall.' -ForegroundColor Yellow
+            continue
+        }
+        $lowerId = "microsoft.netframework.referenceassemblies.net$netFxVersion"
+        $expected = Get-NuGetPackageSha512 -LowerId $lowerId -Version $packageVersion
+        Write-Step "Installing .NET Framework $folder reference assemblies (NuGet $lowerId $packageVersion)"
+        $url = "https://api.nuget.org/v3-flatcontainer/$lowerId/$packageVersion/$lowerId.$packageVersion.nupkg"
+        $nupkg = Get-Download -Url $url -Name "$lowerId.$packageVersion.zip" -MinBytes 500KB
+        $staging = Join-Path $script:WorkDir "extract-netfx$netFxVersion"
+        try {
+            if ((Get-FileHash -LiteralPath $nupkg -Algorithm SHA512).Hash.ToLowerInvariant() -ne $expected) {
+                throw "SHA-512 mismatch for $lowerId. Nothing was installed."
+            }
+            Write-Host 'SHA-512 verified.' -ForegroundColor Gray
+            if (Test-Path -LiteralPath $staging) {
+                Remove-Item -LiteralPath $staging -Recurse -Force
+            }
+            Expand-ZipSafely -ZipPath $nupkg -Destination $staging
+            $source = [IO.Path]::Combine($staging, 'build', '.NETFramework', $folder)
+            if (-not [IO.File]::Exists((Join-Path $source 'mscorlib.dll'))) {
+                throw "The $lowerId package has no build\.NETFramework\$folder\mscorlib.dll."
+            }
+            Assert-MicrosoftSigned -Path (Join-Path $source 'mscorlib.dll')
+            if (Test-Path -LiteralPath $target) {
+                Remove-Item -LiteralPath $target -Recurse -Force
+            }
+            $null = New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force
+            Copy-Item -LiteralPath $source -Destination $target -Recurse
+        } finally {
+            Remove-Item -LiteralPath $nupkg -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if (-not [IO.File]::Exists((Join-Path $target 'mscorlib.dll'))) {
+            throw "Installed $folder but $target\mscorlib.dll is missing."
+        }
+    }
+
+    if ($SetNetFxRootPath) {
+        Set-UserEnvironmentVariable -Name 'TargetFrameworkRootPath' -Value $script:NetFxRefsRoot
+    } else {
+        Write-Host "  Build .NET Framework projects with -p:TargetFrameworkRootPath=$($script:NetFxRefsRoot)" `
+            -ForegroundColor Yellow
+    }
+    foreach ($netFxVersion in $NetFxVersion) {
+        Test-NetFxBuild -NetFxVersion $netFxVersion
+    }
+}
+
+# Builds a throwaway net4.x console project against the per-user reference assemblies only: the SDK's own
+# fallback (downloading the same NuGet package during restore) is turned off, so a pass proves this install.
+function Test-NetFxBuild {
+    param([string]$NetFxVersion)
+    $dotnetExe = [IO.Path]::Combine($env:LOCALAPPDATA, 'Microsoft', 'dotnet', 'dotnet.exe')
+    if (-not [IO.File]::Exists($dotnetExe)) {
+        Write-Host "  net$NetFxVersion build check skipped: no per-user dotnet (run -Install DotNet)." `
+            -ForegroundColor Yellow
+        return
+    }
+    $project = Join-Path $script:WorkDir "netfx$NetFxVersion-build-check"
+    if (Test-Path -LiteralPath $project) {
+        Remove-Item -LiteralPath $project -Recurse -Force
+    }
+    $null = New-Item -ItemType Directory -Path $project -Force
+    $projectXml = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType>' +
+        "<TargetFramework>net$NetFxVersion</TargetFramework></PropertyGroup></Project>"
+    [IO.File]::WriteAllText((Join-Path $project 'BuildCheck.csproj'), $projectXml, $script:Utf8)
+    [IO.File]::WriteAllText((Join-Path $project 'Program.cs'),
+        'class Program { static void Main() { System.Console.WriteLine("ok"); } }', $script:Utf8)
+    Write-Step "Checking a net$NetFxVersion build against $($script:NetFxRefsRoot)"
+    $previousNoLogo = $env:DOTNET_NOLOGO
+    $env:DOTNET_NOLOGO = '1'
+    Push-Location -LiteralPath $project
+    try {
+        $built = Invoke-Native -File $dotnetExe -Arguments @('build', '--nologo',
+            "-p:TargetFrameworkRootPath=$($script:NetFxRefsRoot)", '-p:AutomaticallyUseReferenceAssemblyPackages=false')
+    } finally {
+        Pop-Location
+        $env:DOTNET_NOLOGO = $previousNoLogo
+        Remove-Item -LiteralPath $project -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($built.ExitCode -eq 0) {
+        Write-Host "net$NetFxVersion builds against the per-user reference assemblies." -ForegroundColor Green
+    } else {
+        Write-Warning "net$NetFxVersion build check failed (exit code $($built.ExitCode)): $($built.Output)"
+        $script:SomethingFailed = $true
+    }
+}
+
 function Test-Configured {
     param([string]$Name)
     $Name -in $Configure
@@ -1931,6 +2062,9 @@ function Invoke-Main {
     }
     if (Test-Selected 'DotNet') {
         Install-DotNet
+    }
+    if (Test-Selected 'NetFxRefs') {
+        Install-NetFxRefs
     }
     if (Test-Configured 'WindowsTerminal') {
         Set-WindowsTerminalFont
