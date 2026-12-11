@@ -54,6 +54,12 @@
                 installed for YOUR user only (/CURRENTUSER, RunAsInvoker, no UAC prompt) to
                 %LOCALAPPDATA%\Programs\Git. Its `cmd` folder goes on your USER PATH, and the user variable
                 YAZI_FILE_ONE is set to the bundled usr\bin\file.exe, which Yazi uses to detect file types.
+    DotNet      .NET SDK (default channel 10.0, -DotNetChannel to change) from Microsoft's official zip, the same
+                build dotnet-install.ps1 fetches. No installer runs, so nothing elevates. Unpacked to
+                %LOCALAPPDATA%\Microsoft\dotnet (other SDKs already there are kept), checked against the SHA-512
+                in Microsoft's release metadata and dotnet.exe's Microsoft signature. Sets the user variable
+                DOTNET_ROOT and adds the folder to your USER PATH. A machine-wide dotnet in Program Files comes
+                first on PATH and would shadow it; the script warns when that happens.
 
   Configuration (-Configure, default none; add names one at a time as each tool is confirmed):
     WindowsTerminal  Sets profiles.defaults.font.face in Windows Terminal's settings.json to -TerminalFontFace
@@ -139,6 +145,7 @@
   .\windows-dev-setup.ps1 -Install VSCode,Settings,BuildTools
   .\windows-dev-setup.ps1 -Install Psmux,Ripgrep,Neovim,Yazi,Git,Eza,TreeSitter,Starship,PowerShell7,NerdFont
   .\windows-dev-setup.ps1 -Install Miniconda,CondaTools -AcceptCondaTos
+  .\windows-dev-setup.ps1 -Install DotNet
   .\windows-dev-setup.ps1 -Install NerdFont -Configure WindowsTerminal
   .\windows-dev-setup.ps1 -Configure Eza,Starship,Conda,Psmux,Ruff,PowerShell -ConfigSource C:\path\to\configs
   .\windows-dev-setup.ps1 -Configure All -ConfigSource C:\path\to\configs `
@@ -151,8 +158,10 @@
 param(
     [ValidateSet(
         'VSCode', 'Settings', 'BuildTools', 'Psmux', 'Ripgrep', 'Neovim', 'Yazi', 'Git', 'Eza', 'TreeSitter',
-        'Starship', 'PowerShell7', 'NerdFont', 'Miniconda', 'CondaTools')]
+        'Starship', 'PowerShell7', 'NerdFont', 'Miniconda', 'CondaTools', 'DotNet')]
     [string[]]$Install = @('VSCode', 'Settings'),
+    [ValidatePattern('\A[0-9]+\.[0-9]+\z')]
+    [string]$DotNetChannel = '10.0',
     [ValidateSet('Auto', 'x64', 'arm64')]
     [string]$Architecture = 'Auto',
     [ValidatePattern('\A[A-Za-z0-9][A-Za-z0-9-]*\.[A-Za-z0-9][A-Za-z0-9-]*\z')]
@@ -1132,6 +1141,139 @@ function Install-CondaTools {
     }
 }
 
+# Returns the SDK versions `dotnet --list-sdks` reports for the dotnet.exe at $DotNetExe, or an empty list.
+function Get-DotNetSdkVersions {
+    param([string]$DotNetExe)
+    if (-not [IO.File]::Exists($DotNetExe)) {
+        return @()
+    }
+    $listing = Invoke-Native -File $DotNetExe -Arguments @('--list-sdks')
+    if ($listing.ExitCode -ne 0) {
+        return @()
+    }
+    @(($listing.Output -split "`r?`n") | ForEach-Object { ($_ -split '\s+')[0] } | Where-Object { $_ })
+}
+
+# The .NET SDK zip (what dotnet-install.ps1 downloads), unpacked per user: no installer, so no elevation.
+function Install-DotNet {
+    $dir = [IO.Path]::Combine($env:LOCALAPPDATA, 'Microsoft', 'dotnet')
+    $dotnetExe = Join-Path $dir 'dotnet.exe'
+    $metadataUrl = "https://builds.dotnet.microsoft.com/dotnet/release-metadata/$DotNetChannel/releases.json"
+    Write-Step "Reading .NET $DotNetChannel release metadata"
+    $metadata = Invoke-RestMethod -Uri $metadataUrl -UseBasicParsing -TimeoutSec 120
+    $version = [string]$metadata.'latest-sdk'
+    if ($version -notmatch '\A[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?\z') {
+        throw "Unexpected latest-sdk value '$version' in $metadataUrl."
+    }
+
+    if ((Get-DotNetSdkVersions -DotNetExe $dotnetExe) -contains $version -and -not $Force) {
+        Write-Host ".NET SDK $version is already installed ($dir). Use -Force to unpack it again." `
+            -ForegroundColor Yellow
+    } else {
+        $sdk = $metadata.releases | ForEach-Object { $_.sdks } | Where-Object { $_.version -eq $version } |
+            Select-Object -First 1
+        $fileName = "dotnet-sdk-win-$(Get-ArchKey).zip"
+        $file = $sdk.files | Where-Object { $_.name -eq $fileName } | Select-Object -First 1
+        if (-not $file) {
+            throw "No $fileName for .NET SDK $version in $metadataUrl."
+        }
+        # Metadata values are untrusted input: accept only Microsoft's download hosts and a SHA-512 hex digest.
+        if ($file.url -notmatch '\Ahttps://(builds\.dotnet\.microsoft\.com|dotnetcli\.blob\.core\.windows\.net)/') {
+            throw "Refusing unexpected .NET download URL '$($file.url)'."
+        }
+        $expected = ([string]$file.hash).ToLowerInvariant()
+        if ($expected -notmatch '\A[0-9a-f]{128}\z') {
+            throw "The release metadata has no SHA-512 for $fileName; it was not downloaded."
+        }
+
+        Write-Step "Installing .NET SDK $version (current user, no installer)"
+        $zip = Get-Download -Url $file.url -Name $fileName -MinBytes 50MB
+        $staging = Join-Path $script:WorkDir 'extract-dotnet'
+        try {
+            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA512).Hash.ToLowerInvariant() -ne $expected) {
+                throw "SHA-512 mismatch for $fileName. The SDK was not installed."
+            }
+            Write-Host 'SHA-512 verified.' -ForegroundColor Gray
+            if (Test-Path -LiteralPath $staging) {
+                Remove-Item -LiteralPath $staging -Recurse -Force
+            }
+            Expand-ZipSafely -ZipPath $zip -Destination $staging
+            Assert-MicrosoftSigned -Path (Join-Path $staging 'dotnet.exe')
+            # Merged, not replaced: SDKs and runtimes already in $dir live in their own versioned folders.
+            $null = New-Item -ItemType Directory -Path $dir -Force
+            try {
+                Copy-Item -Path (Join-Path $staging '*') -Destination $dir -Recurse -Force
+            } catch {
+                throw ("Could not write to $dir (is dotnet running? Close IDEs and build servers): " +
+                    $_.Exception.Message)
+            }
+        } finally {
+            Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Set-UserEnvironmentVariable -Name 'DOTNET_ROOT' -Value $dir
+    Add-UserPath -Directory $dir
+    # The machine PATH comes before the user PATH, so a Program Files dotnet would win in new terminals.
+    $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $shadowing = @($machinePath -split ';' | Where-Object { $_ } | ForEach-Object {
+            [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') } | Where-Object {
+            [IO.File]::Exists((Join-Path $_ 'dotnet.exe')) })
+    if ($shadowing.Count -gt 0) {
+        Write-Warning ("A machine-wide dotnet ($($shadowing[0])) is on the system PATH and comes before yours, so " +
+            "new terminals run it instead of SDK $version. Ask an administrator to remove it from the system PATH.")
+        $script:SomethingFailed = $true
+    }
+
+    if ((Get-DotNetSdkVersions -DotNetExe $dotnetExe) -notcontains $version) {
+        Write-Warning "$dotnetExe --list-sdks does not report $version after the install."
+        $script:SomethingFailed = $true
+        return
+    }
+    Test-DotNetBuild -ExpectedExe $dotnetExe -Version $version
+}
+
+# Proves `dotnet build` works outside the install folder: resolves dotnet through PATH (as a terminal would) and
+# builds a throwaway console project in a temp folder.
+function Test-DotNetBuild {
+    param([string]$ExpectedExe, [string]$Version)
+    $resolved = (Get-Command dotnet -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1).Source
+    if ($resolved -ine $ExpectedExe) {
+        Write-Warning "``dotnet`` resolves to '$resolved', not $ExpectedExe."
+        $script:SomethingFailed = $true
+        return
+    }
+    $project = Join-Path $script:WorkDir 'dotnet-build-check'
+    if (Test-Path -LiteralPath $project) {
+        Remove-Item -LiteralPath $project -Recurse -Force
+    }
+    $null = New-Item -ItemType Directory -Path $project -Force
+    Write-Step 'Checking `dotnet build` on a throwaway console project'
+    $previousNoLogo = $env:DOTNET_NOLOGO
+    $env:DOTNET_NOLOGO = '1'
+    Push-Location -LiteralPath $project
+    try {
+        $created = Invoke-Native -File 'dotnet' -Arguments @('new', 'console', '--name', 'BuildCheck', '--output', '.')
+        $built = if ($created.ExitCode -eq 0) { Invoke-Native -File 'dotnet' -Arguments @('build', '--nologo') }
+    } finally {
+        Pop-Location
+        $env:DOTNET_NOLOGO = $previousNoLogo
+        Remove-Item -LiteralPath $project -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($created.ExitCode -ne 0) {
+        Write-Warning "dotnet new console failed (exit code $($created.ExitCode)): $($created.Output)"
+        $script:SomethingFailed = $true
+    } elseif ($built.ExitCode -ne 0) {
+        Write-Warning "dotnet build failed (exit code $($built.ExitCode)): $($built.Output)"
+        $script:SomethingFailed = $true
+    } else {
+        Write-Host ".NET SDK $Version ready: ``dotnet build`` works from any folder (open a new terminal)." `
+            -ForegroundColor Green
+    }
+}
+
 function Test-Configured {
     param([string]$Name)
     $Name -in $Configure
@@ -1762,6 +1904,9 @@ function Invoke-Main {
     }
     if (Test-Selected 'CondaTools') {
         Install-CondaTools
+    }
+    if (Test-Selected 'DotNet') {
+        Install-DotNet
     }
     if (Test-Configured 'WindowsTerminal') {
         Set-WindowsTerminalFont
