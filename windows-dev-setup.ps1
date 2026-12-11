@@ -58,8 +58,11 @@
                 build dotnet-install.ps1 fetches. No installer runs, so nothing elevates. Unpacked to
                 %LOCALAPPDATA%\Microsoft\dotnet (other SDKs already there are kept), checked against the SHA-512
                 in Microsoft's release metadata and dotnet.exe's Microsoft signature. Sets the user variable
-                DOTNET_ROOT and adds the folder to your USER PATH. A machine-wide dotnet in Program Files comes
-                first on PATH and would shadow it; the script warns when that happens.
+                DOTNET_ROOT and adds the folder to your USER PATH. Windows puts the machine PATH first, so a
+                dotnet in Program Files would still win; a marked block in both PowerShell profiles therefore puts
+                this SDK first in every PowerShell session and the programs it starts (configs\powershell's
+                profile carries the same block). cmd.exe and apps started from Explorer still see the machine one.
+                Ends by building a throwaway console project with the `dotnet` PATH resolves.
 
   Configuration (-Configure, default none; add names one at a time as each tool is confirmed):
     WindowsTerminal  Sets profiles.defaults.font.face in Windows Terminal's settings.json to -TerminalFontFace
@@ -252,6 +255,17 @@ $script:VSCodeSettings = [ordered]@{
 # GitHub-release tools. One row per tool, added one at a time. Pattern picks the zip for each architecture,
 # Exe is the file whose folder goes on PATH. The zip is unpacked as-is into %LOCALAPPDATA%\Programs\<Name>.
 $script:ToolsRoot = [IO.Path]::Combine($env:LOCALAPPDATA, 'Programs')
+
+# Profile block for -Install DotNet. Keep it identical to the dotnet block in configs\powershell's profile, which
+# -Configure PowerShell copies over this one.
+$script:DotNetProfileLines = @(
+    '# Per-user .NET SDK first on PATH, ahead of a machine-wide dotnet in Program Files.',
+    '$userDotNet = Join-Path $env:LOCALAPPDATA ''Microsoft\dotnet''',
+    'if (Test-Path -LiteralPath (Join-Path $userDotNet ''dotnet.exe'')) {',
+    '    $env:DOTNET_ROOT = $userDotNet',
+    '    $env:Path = (@($userDotNet) + @($env:Path -split '';'' |',
+    '            Where-Object { $_ -and $_.TrimEnd(''\'') -ine $userDotNet })) -join '';''',
+    '}')
 $script:GitHubTools = [ordered]@{
     Psmux = @{
         Repo = 'marlocarlo/psmux'
@@ -1215,16 +1229,23 @@ function Install-DotNet {
 
     Set-UserEnvironmentVariable -Name 'DOTNET_ROOT' -Value $dir
     Add-UserPath -Directory $dir
-    # The machine PATH comes before the user PATH, so a Program Files dotnet would win in new terminals.
+    # Windows puts the machine PATH before the user PATH, so a Program Files dotnet would win. The profile block
+    # puts this SDK first in every PowerShell session and in whatever it starts; this run does the same.
+    $env:Path = (@($dir) + @($env:Path -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ine $dir })) -join ';'
+    $problems = @(Set-ProfileBlock -Tag 'dotnet' -Expect 'Microsoft\dotnet' -Lines $script:DotNetProfileLines)
+    if ($problems.Count -gt 0) {
+        Write-Warning "dotnet profile block not applied: $($problems -join '; ')"
+        $script:SomethingFailed = $true
+    }
     $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $shadowing = @($machinePath -split ';' | Where-Object { $_ } | ForEach-Object {
             [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') } | Where-Object {
             [IO.File]::Exists((Join-Path $_ 'dotnet.exe')) })
     if ($shadowing.Count -gt 0) {
-        Write-Warning ("A machine-wide dotnet ($($shadowing[0])) is on the system PATH and comes before yours, so " +
-            "new terminals run it instead of SDK $version. Ask an administrator to remove it from the system PATH.")
-        $script:SomethingFailed = $true
+        Write-Host ("  note: the machine-wide dotnet in $($shadowing[0]) still wins in cmd.exe and in programs " +
+            'not started from PowerShell. PowerShell terminals use yours.') -ForegroundColor Yellow
     }
+    Write-ExecutionPolicyCheck
 
     if ((Get-DotNetSdkVersions -DotNetExe $dotnetExe) -notcontains $version) {
         Write-Warning "$dotnetExe --list-sdks does not report $version after the install."
@@ -1521,27 +1542,18 @@ function Get-ProfilePaths {
     }
 }
 
-function Set-StarshipConfig {
-    $begin = '# >>> windows-dev-setup: starship >>>'
-    $end = '# <<< windows-dev-setup: starship <<<'
-    $block = @($begin,
-        'if (Get-Command starship -ErrorAction SilentlyContinue) {',
-        '    Invoke-Expression (&starship init powershell)',
-        '}',
-        $end) -join "`r`n"
+# Writes a marked block into both PowerShell profiles: replaced in place on re-runs, appended otherwise. Each
+# profile is backed up once as .bak. Returns a problem string per profile that does not contain $Expect afterwards.
+function Set-ProfileBlock {
+    param([string]$Tag, [string[]]$Lines, [string]$Expect)
+    $begin = "# >>> windows-dev-setup: $Tag >>>"
+    $end = "# <<< windows-dev-setup: $Tag <<<"
+    $block = @(@($begin) + $Lines + @($end)) -join "`r`n"
+    $pattern = '(?s)' + [regex]::Escape($begin) + '.*?' + [regex]::Escape($end)
     $profiles = Get-ProfilePaths
-    $problems = @()
-    $profileOwnsStarship = Test-Configured 'PowerShell'
-    if ($profileOwnsStarship) {
-        Write-Host '  -Configure PowerShell is also selected: your profile starts Starship, so no block is added.' `
-            -ForegroundColor Yellow
-    }
     foreach ($name in $profiles.Keys) {
-        if ($profileOwnsStarship) {
-            break
-        }
         $path = $profiles[$name]
-        Write-Step "Configuring Starship in the $name profile ($path)"
+        Write-Step "Adding the $Tag block to the $name profile ($path)"
         $null = New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force
         $text = ''
         if ([IO.File]::Exists($path)) {
@@ -1550,7 +1562,6 @@ function Set-StarshipConfig {
                 Copy-Item -LiteralPath $path -Destination "$path.bak"
             }
         }
-        $pattern = '(?s)' + [regex]::Escape($begin) + '.*?' + [regex]::Escape($end)
         if ($text -match $pattern) {
             $text = [regex]::Replace($text, $pattern, { param($m) $block })
         } else {
@@ -1558,11 +1569,24 @@ function Set-StarshipConfig {
             $text = $text + $separator + $block + "`r`n"
         }
         [IO.File]::WriteAllText($path, $text, $script:Utf8)
-        if (([IO.File]::ReadAllText($path)).Contains('starship init powershell')) {
-            Write-Host "Verify: $name profile runs starship." -ForegroundColor Green
+        if (([IO.File]::ReadAllText($path)).Contains($Expect)) {
+            Write-Host "Verify: $name profile has the $Tag block." -ForegroundColor Green
         } else {
-            $problems += "$name profile not updated"
+            "$name profile not updated"
         }
+    }
+}
+
+function Set-StarshipConfig {
+    $problems = @()
+    if (Test-Configured 'PowerShell') {
+        Write-Host '  -Configure PowerShell is also selected: your profile starts Starship, so no block is added.' `
+            -ForegroundColor Yellow
+    } else {
+        $problems += @(Set-ProfileBlock -Tag 'starship' -Expect 'starship init powershell' -Lines @(
+                'if (Get-Command starship -ErrorAction SilentlyContinue) {',
+                '    Invoke-Expression (&starship init powershell)',
+                '}'))
     }
 
     if ($ConfigSource) {

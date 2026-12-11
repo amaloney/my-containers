@@ -16,6 +16,16 @@ Set-PSReadLineOption -MaximumHistoryCount 10000
 $env:EDITOR = "nvim"
 $env:VISUAL = "nvim"
 
+# >>> windows-dev-setup: dotnet >>>
+# Per-user .NET SDK first on PATH, ahead of a machine-wide dotnet in Program Files.
+$userDotNet = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet'
+if (Test-Path -LiteralPath (Join-Path $userDotNet 'dotnet.exe')) {
+    $env:DOTNET_ROOT = $userDotNet
+    $env:Path = (@($userDotNet) + @($env:Path -split ';' |
+            Where-Object { $_ -and $_.TrimEnd('\') -ine $userDotNet })) -join ';'
+}
+# <<< windows-dev-setup: dotnet <<<
+
 # Prevent conda from modifying prompt (let starship handle it)
 $env:CONDA_CHANGEPS1 = "false"
 
